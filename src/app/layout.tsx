@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Doto, Inter, Space_Mono } from "next/font/google";
+import { SwRegister } from "@/components/sw-register";
 import { Toaster } from "@/components/ui/sonner";
 import "./globals.css";
 
@@ -11,6 +12,10 @@ const doto = Doto({ variable: "--font-doto", subsets: ["latin"], weight: ["600",
 export const metadata: Metadata = {
   title: "TRecorder — Transkrip & Notulen Rapat",
   description: "Rekam atau unggah audio rapat, dapatkan transkrip dan notulen otomatis.",
+  applicationName: "TRecorder",
+  // Ditambahkan ke layar utama iPhone: layar penuh, bilah status hitam.
+  appleWebApp: { capable: true, title: "TRecorder", statusBarStyle: "black" },
+  formatDetection: { telephone: false },
 };
 
 export const viewport: Viewport = {
@@ -29,6 +34,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       <body className="min-h-full flex flex-col">
         {children}
         <Toaster richColors />
+        <SwRegister />
       </body>
     </html>
   );

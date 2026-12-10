@@ -138,9 +138,30 @@ export function CopyButton({ text, big, className }: { text: string; big?: boole
 export function Brand({ className }: { className?: string }) {
   return (
     <div className={cn("flex items-center gap-2.5", className)}>
-      <span className="size-3 rounded-full bg-signal" />
+      <LogoMark className="size-6" />
       <span className="font-dot text-2xl font-extrabold tracking-wider">TRECORDER</span>
     </div>
+  );
+}
+
+const LOGO = ["#####", "..#..", "..#..", "..#..", "..#.r"];
+
+/** Logo dot-matrix "T" + titik REC merah (sama dengan ikon aplikasi). */
+export function LogoMark({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 50 50" className={className} aria-hidden>
+      {LOGO.flatMap((row, y) =>
+        [...row].map((c, x) => (
+          <circle
+            key={`${x}-${y}`}
+            cx={5 + x * 10}
+            cy={5 + y * 10}
+            r={3.6}
+            className={c === "#" ? "fill-foreground" : c === "r" ? "fill-signal" : "fill-foreground/10"}
+          />
+        )),
+      )}
+    </svg>
   );
 }
 

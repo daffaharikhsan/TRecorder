@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#000000" />
+    <title>TRecorder — Offline</title>
+    <style>
+      html,body{height:100%;margin:0;background:#000;color:#f2f2f2;font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif}
+      main{min-height:100%;display:grid;place-items:center;text-align:center;padding:24px;box-sizing:border-box;
+        background-image:radial-gradient(rgba(255,255,255,.08) 1px,transparent 1px);background-size:18px 18px}
+      .label{font:12px ui-monospace,Menlo,Consolas,monospace;letter-spacing:.12em;text-transform:uppercase;color:#888;margin:28px 0 6px}
+      h1{font-size:22px;font-weight:600;margin:0}
+      p{color:#999;max-width:300px;margin:10px auto 26px}
+      button{background:#f2f2f2;color:#000;border:0;border-radius:999px;padding:12px 26px;font:600 15px inherit;cursor:pointer}
+    </style>
+  </head>
+  <body>
+    <main>
+      <div>
+        <img src="/icons/icon-192.png" width="88" height="88" alt="" style="border-radius:20px" />
+        <div class="label">Offline</div>
+        <h1>Tidak ada koneksi</h1>
+        <p>TRecorder butuh internet untuk menyimpan dan memproses rapat. Rekaman yang sudah terunggah tetap aman.</p>
+        <button onclick="location.reload()">Coba lagi</button>
+      </div>
+    </main>
+  </body>
+</html>
