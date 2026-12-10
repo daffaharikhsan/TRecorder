@@ -36,7 +36,7 @@ export function NewMeeting() {
   const [termInput, setTermInput] = useState("");
   const [language, setLanguage] = useState("");
   const [model, setModel] = useState("whisper-large-v3");
-  const [opts, setOpts] = useState({ minutes: true, tidy: false, speakers: true, translate: true });
+  const [opts, setOpts] = useState({ minutes: true, tidy: false, speakers: false, translate: true });
   const [minutesLang, setMinutesLang] = useState("Indonesia");
   const [translateTo, setTranslateTo] = useState("Indonesia");
   const setOpt = (k: keyof typeof opts) => (v: boolean) => setOpts((o) => ({ ...o, [k]: v }));
@@ -358,7 +358,7 @@ export function NewMeeting() {
             )}
           </OptionRow>
           <OptionRow title="Rapikan teks" desc="Dalam bahasa aslinya (campuran tetap campuran)" on={opts.tidy} onChange={setOpt("tidy")} />
-          <OptionRow title="Label pembicara" badge="Perkiraan" desc="Ditebak dari pola percakapan, bisa dikoreksi" on={opts.speakers} onChange={setOpt("speakers")} />
+          <OptionRow title="Label pembicara" badge="Perkiraan" desc="Nyalakan bila perlu nama per baris; bisa juga lewat Proses ulang nanti" on={opts.speakers} onChange={setOpt("speakers")} />
           <OptionRow title="Terjemahkan" desc="Dirapikan sekaligus, semua bagian campuran ikut diterjemahkan" on={opts.translate} onChange={setOpt("translate")}>
             {opts.translate && (
               <select value={translateTo} onChange={(e) => setTranslateTo(e.target.value)} className="field w-auto py-2">
