@@ -1,9 +1,11 @@
+import { connection } from "next/server";
 import { Suspense } from "react";
 import { AppShell } from "@/components/app-shell";
 import { MeetingList, MeetingListSkeleton } from "@/components/meeting-list";
 import { listMeetings } from "@/lib/meetings";
 
 async function MeetingListLoader() {
+  await connection(); // selalu dimuat saat request, jangan pernah dibekukan saat build
   const meetings = await listMeetings().catch((e) => {
     console.error(e);
     return null;
