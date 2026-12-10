@@ -25,6 +25,7 @@
     "@vercel/blob": "^2.9.0",
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.2",
+    "docx": "^9.16.2",
     "drizzle-orm": "^0.45.4",
     "groq-sdk": "^1.6.0",
     "lucide-react": "^1.89.0",

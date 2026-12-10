@@ -19,9 +19,16 @@ async function MeetingContent({ params }: { params: PageProps<"/m/[id]">["params
     durationSec: m.durationSec,
     whisperModel: m.whisperModel,
     rawText: m.rawText,
+    context: m.context,
+    glossary: m.glossary,
+    options: m.options,
     chunks: d.chunks.map((c) => ({ idx: c.idx, status: c.status, rawText: c.rawText, error: c.error })),
-    steps: d.steps.map((s) => ({ step: s.step, status: s.status, detail: s.detail })),
+    steps: d.steps.map((s) => ({ step: s.step, status: s.status, detail: s.detail, state: s.state ?? null })),
     segments: d.segments,
+    participants: d.participants,
+    minutes: d.minutes,
+    tidy: d.tidy,
+    translation: d.translation,
   };
   return <MeetingView key={m.id} data={data} />;
 }

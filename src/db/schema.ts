@@ -87,6 +87,16 @@ export const meetings = pgTable(
 
 export type SpeechRegion = [start: number, end: number];
 
+export type Speaker = { label: string; name: string | null; role: string | null; notes: string | null };
+
+export type StepState = {
+  i: number; // bagian berikutnya yang dikerjakan
+  n: number; // jumlah bagian
+  parts?: string[]; // hasil teks per bagian (rapikan/terjemah/catatan notulen)
+  roster?: Speaker[]; // daftar pembicara (perkiraan)
+  attempts?: number; // percobaan gagal berturut-turut
+};
+
 export const audioChunks = pgTable(
   "audio_chunk",
   {
@@ -139,6 +149,10 @@ export const processingSteps = pgTable(
     step: stepKey("step").notNull(),
     status: stepStatus("status").notNull().default("pending"),
     detail: text("detail"),
+    /** Progres langkah bertahap (LLM): indeks bagian, hasil sementara, dll. */
+    state: jsonb("state").$type<StepState>(),
+    /** Penanda sedang dikerjakan — mencegah dua tab mengerjakan bagian yang sama. */
+    claimedAt: timestamp("claimed_at", { withTimezone: true }),
     startedAt: timestamp("started_at", { withTimezone: true }),
     finishedAt: timestamp("finished_at", { withTimezone: true }),
   },

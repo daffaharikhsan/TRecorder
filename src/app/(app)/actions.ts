@@ -1,12 +1,24 @@
 "use server";
 
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { db } from "@/db";
-import { audioChunks, meetings, type MeetingOptions } from "@/db/schema";
+import {
+  actionItems,
+  audioChunks,
+  decisions,
+  documents,
+  meetings,
+  minutes,
+  participants,
+  processingSteps,
+  segments,
+  topics,
+  type MeetingOptions,
+} from "@/db/schema";
 import { WHISPER_MODELS } from "@/lib/groq";
-import { deleteMeetingAudio, setStep } from "@/lib/pipeline";
+import { LLM_STEPS, deleteMeetingAudio, setStep, type LlmStep } from "@/lib/pipeline";
 import { requireSession } from "@/lib/session";
 
 export type MeetingInput = {
@@ -110,10 +122,109 @@ export async function finalizeUpload(meetingId: string, convertDetail?: string, 
     Object.assign(update, { ...c, title: c.title || undefined });
     if (!c.title) delete update.title;
   }
-  await db.update(meetings).set(update).where(eq(meetings.id, meetingId));
+  const [m] = await db.update(meetings).set(update).where(eq(meetings.id, meetingId)).returning({ options: meetings.options });
   await setStep(meetingId, "convert", "done", convertDetail ?? `${stat.n} potongan`);
   await setStep(meetingId, "transcribe", "pending", null);
   await setStep(meetingId, "cleanup", "pending", null);
+  await queueLlmSteps(meetingId, {
+    speakers: m.options.speakers,
+    tidy: m.options.tidy,
+    minutes: m.options.minutes,
+    translate: !!m.options.translateTo,
+  });
+  revalidatePath("/", "layout");
+}
+
+/** Jadwalkan langkah LLM yang dipilih (status pending, progres dikosongkan). */
+async function queueLlmSteps(meetingId: string, which: Record<LlmStep, boolean>) {
+  const rows = LLM_STEPS.filter((s) => which[s]).map((step) => ({
+    meetingId,
+    step,
+    status: "pending" as const,
+    detail: null,
+    state: null,
+    claimedAt: null,
+    startedAt: null,
+    finishedAt: null,
+  }));
+  if (!rows.length) return;
+  await db
+    .insert(processingSteps)
+    .values(rows)
+    .onConflictDoUpdate({
+      target: [processingSteps.meetingId, processingSteps.step],
+      set: {
+        status: sql`excluded.status`,
+        detail: null,
+        state: null,
+        claimedAt: null,
+        startedAt: null,
+        finishedAt: null,
+      },
+    });
+}
+
+export type ReprocessInput = {
+  steps: Record<LlmStep, boolean>;
+  context: string;
+  glossary: string[];
+  minutesLang: string;
+  translateTo: string;
+};
+
+/** Jalankan ulang langkah LLM yang dipilih memakai transkrip yang sudah ada (audio sudah dihapus). */
+export async function reprocessMeeting(meetingId: string, input: ReprocessInput) {
+  await requireSession();
+  const meeting = await db.query.meetings.findFirst({ where: eq(meetings.id, meetingId) });
+  if (!meeting) throw new Error("Rapat tidak ditemukan");
+  if (meeting.status === "processing" || meeting.status === "uploading") throw new Error("Rapat masih diproses");
+  const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(segments).where(eq(segments.meetingId, meetingId));
+  if (!n) throw new Error("Belum ada transkrip untuk diproses ulang");
+
+  const steps = { ...input.steps, translate: input.steps.translate && !!input.translateTo };
+  if (!Object.values(steps).some(Boolean)) throw new Error("Pilih minimal satu hasil");
+
+  const options: MeetingOptions = {
+    ...meeting.options,
+    ...(steps.speakers && { speakers: true }),
+    ...(steps.tidy && { tidy: true }),
+    ...(steps.minutes && { minutes: true }),
+    minutesLang: input.minutesLang === "English" ? "English" : "Indonesia",
+    translateTo: steps.translate ? input.translateTo.slice(0, 40) : meeting.options.translateTo,
+  };
+  const ops = [];
+  if (steps.speakers) {
+    ops.push(db.update(segments).set({ speakerLabel: null }).where(eq(segments.meetingId, meetingId)));
+    ops.push(db.delete(participants).where(eq(participants.meetingId, meetingId)));
+  }
+  if (steps.tidy) ops.push(db.delete(documents).where(and(eq(documents.meetingId, meetingId), eq(documents.kind, "tidy"))));
+  if (steps.translate) ops.push(db.delete(documents).where(and(eq(documents.meetingId, meetingId), eq(documents.kind, "translation"))));
+  if (steps.minutes) {
+    ops.push(db.delete(minutes).where(eq(minutes.meetingId, meetingId)));
+    ops.push(db.delete(topics).where(eq(topics.meetingId, meetingId)));
+    ops.push(db.delete(decisions).where(eq(decisions.meetingId, meetingId)));
+    ops.push(db.delete(actionItems).where(eq(actionItems.meetingId, meetingId)));
+  }
+  ops.push(
+    db
+      .update(meetings)
+      .set({
+        status: "processing",
+        error: null,
+        options,
+        context: input.context.trim().slice(0, 4000) || null,
+        glossary: input.glossary.map((t) => t.trim()).filter(Boolean).join(", ").slice(0, 2000) || null,
+      })
+      .where(eq(meetings.id, meetingId)),
+  );
+  await db.batch(ops as [(typeof ops)[number], ...(typeof ops)[number][]]);
+  await queueLlmSteps(meetingId, steps);
+  revalidatePath("/", "layout");
+}
+
+export async function toggleActionItem(id: number, done: boolean) {
+  await requireSession();
+  await db.update(actionItems).set({ done }).where(eq(actionItems.id, id));
   revalidatePath("/", "layout");
 }
 

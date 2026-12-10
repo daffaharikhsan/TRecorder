@@ -1,5 +1,5 @@
 // Logika murni untuk penanda kualitas transkrip.
-import type { Range } from "./audio/plan";
+import type { Range } from "./audio/plan.ts";
 
 export type WhisperSegment = {
   start: number;

@@ -19,7 +19,7 @@ const LANGS = [
   ["en", "EN"],
   ["", "AUTO"],
 ] as const;
-const TRANSLATE_TO = ["English", "Indonesia", "日本語 (Jepang)", "中文 (Mandarin)", "한국어 (Korea)"];
+export const TRANSLATE_TO = ["English", "Indonesia", "日本語 (Jepang)", "中文 (Mandarin)", "한국어 (Korea)"];
 
 type Phase = "idle" | "recording" | "finishing" | "processing";
 
@@ -347,7 +347,7 @@ export function NewMeeting() {
       <Panel>
         <Label>Hasil yang dibuat</Label>
         <div className="mt-2 divide-y">
-          <OptionRow title="Notulen" desc="Ringkasan, peserta & peran, keputusan, action item" soon on={opts.minutes} onChange={setOpt("minutes")}>
+          <OptionRow title="Notulen" desc="Ringkasan, peserta & peran, keputusan, action item" on={opts.minutes} onChange={setOpt("minutes")}>
             {opts.minutes && (
               <div className="flex gap-2">
                 {["Indonesia", "English"].map((l) => (
@@ -356,9 +356,9 @@ export function NewMeeting() {
               </div>
             )}
           </OptionRow>
-          <OptionRow title="Rapikan teks" desc="Paragraf & tanda baca, tanpa meringkas" soon on={opts.tidy} onChange={setOpt("tidy")} />
-          <OptionRow title="Label pembicara" badge="Perkiraan" desc="Ditebak dari pola percakapan, bisa dikoreksi" soon on={opts.speakers} onChange={setOpt("speakers")} />
-          <OptionRow title="Terjemahkan" desc="Ke bahasa lain" soon on={opts.translate} onChange={setOpt("translate")}>
+          <OptionRow title="Rapikan teks" desc="Paragraf & tanda baca, tanpa meringkas" on={opts.tidy} onChange={setOpt("tidy")} />
+          <OptionRow title="Label pembicara" badge="Perkiraan" desc="Ditebak dari pola percakapan, bisa dikoreksi" on={opts.speakers} onChange={setOpt("speakers")} />
+          <OptionRow title="Terjemahkan" desc="Ke bahasa lain" on={opts.translate} onChange={setOpt("translate")}>
             {opts.translate && (
               <select value={translateTo} onChange={(e) => setTranslateTo(e.target.value)} className="field w-auto py-2">
                 {TRANSLATE_TO.map((l) => <option key={l}>{l}</option>)}
@@ -404,7 +404,6 @@ function OptionRow(props: {
   title: string;
   desc: string;
   badge?: string;
-  soon?: boolean;
   on: boolean;
   onChange: (v: boolean) => void;
   children?: React.ReactNode;
@@ -415,7 +414,6 @@ function OptionRow(props: {
         <div className="flex flex-wrap items-center gap-2 font-medium">
           {props.title}
           {props.badge && <span className="label-mono rounded-full border px-2 py-0.5 text-[10px] text-muted-foreground">{props.badge}</span>}
-          {props.soon && <span className="label-mono rounded-full bg-secondary px-2 py-0.5 text-[10px] text-muted-foreground">Segera</span>}
         </div>
         <div className="text-sm text-muted-foreground">{props.desc}</div>
       </div>
