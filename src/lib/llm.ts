@@ -61,7 +61,7 @@ export async function labelSpeakers(
   roster: Speaker[],
   part: { i: number; n: number },
 ) {
-  const res = await chatJson<{ roster: { label: string; name: string; role: string; notes: string }[]; lines: { id: number; speaker: string }[] }>(
+  const { value: res, model } = await chatJson<{ roster: { label: string; name: string; role: string; notes: string }[]; lines: { id: number; speaker: string }[] }>(
     {
       system: `Anda menganalisis transkrip rapat kerja hasil speech-to-text yang TIDAK memiliki informasi pembicara.
 Perkirakan siapa yang berbicara di setiap baris dari pola percakapan: tanya-jawab, sapaan nama ("silakan Pak Budi"), perkenalan peran, gaya memimpin rapat, dan kelanjutan kalimat.
@@ -79,6 +79,7 @@ Daftar pembicara sejauh ini: ${JSON.stringify(roster)}
 Transkrip bagian ${part.i + 1} dari ${part.n} (format "id|teks"):
 ${lines.join("\n")}`,
       maxTokens: 3500,
+      tier: "light",
     },
     "speaker_labels",
     SPEAKER_SCHEMA,
@@ -86,6 +87,7 @@ ${lines.join("\n")}`,
   return {
     roster: res.roster.map((r) => ({ label: r.label, name: r.name || null, role: r.role || null, notes: r.notes || null })),
     lines: res.lines,
+    model,
   };
 }
 
@@ -173,6 +175,7 @@ ${MARKERS}`,
 Bagian ${part.i + 1} dari ${part.n}:
 ${lines.join("\n")}`,
     maxTokens: 1500,
+    tier: "light",
   });
 }
 

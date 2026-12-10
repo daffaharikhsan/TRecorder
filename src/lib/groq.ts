@@ -12,59 +12,109 @@ function groq() {
   return (client ??= new Groq({ apiKey: process.env.GROQ_API_KEY, maxRetries: 1, timeout: 120_000 }));
 }
 
-/** Kuota Groq habis ??browser menunggu `waitSec` lalu mencoba lagi. */
+/** Kuota Groq habis → browser menunggu `waitSec` lalu mencoba lagi. */
 export class RateLimited extends Error {
   constructor(public waitSec: number) {
     super(`Kuota Groq habis, coba lagi dalam ${waitSec} detik`);
   }
 }
 
-export const LLM_MODEL = "openai/gpt-oss-120b";
+/**
+ * Model teks Groq. Kuota tier gratis dihitung per model (~200K token/hari masing-masing),
+ * jadi pekerjaan dibagi: "main" untuk hasil yang dibaca (terjemahan, notulen akhir, teks rapi),
+ * "light" untuk tugas ringan (label pembicara, catatan awal notulen). Bila kuota HARIAN sebuah
+ * model habis, otomatis pindah ke model cadangan.
+ */
+export const MODELS = {
+  main: "openai/gpt-oss-120b",
+  light: "openai/gpt-oss-20b",
+  backup: "qwen/qwen3.8-27b",
+} as const;
+export type Tier = "main" | "light";
+export const LLM_MODEL = MODELS.main;
+const CHAIN: Record<Tier, string[]> = {
+  main: [MODELS.main, MODELS.backup],
+  light: [MODELS.light, MODELS.backup],
+};
+export const isBackupModel = (model: string) => model === MODELS.backup;
+
+/** Model yang kuota hariannya habis → dilewati sampai waktu ini (per instance server). */
+const exhaustedUntil = new Map<string, number>();
+
+function rateLimitInfo(e: unknown) {
+  if (!(e instanceof Groq.APIError && e.status === 429)) return null;
+  const retryAfter = Number(e.headers?.get?.("retry-after"));
+  const waitSec = Math.ceil(retryAfter > 0 ? retryAfter : 30);
+  // Pesan Groq menyebut jenis batasnya, mis. "... on tokens per day (TPD) ...".
+  const daily = /per day|\(TPD\)|\(RPD\)/i.test(e.message) || waitSec > 300;
+  return { waitSec, daily };
+}
 
 function rethrowRateLimit(e: unknown): never {
-  if (e instanceof Groq.APIError && e.status === 429) {
-    const retryAfter = Number(e.headers?.get?.("retry-after"));
-    throw new RateLimited(Math.min(600, Math.ceil(retryAfter > 0 ? retryAfter : 30)));
-  }
+  const r = rateLimitInfo(e);
+  if (r) throw new RateLimited(Math.min(600, r.waitSec));
   throw e;
 }
 
-type ChatOpts = { system: string; user: string; maxTokens?: number };
+type ChatOpts = { system: string; user: string; maxTokens?: number; tier?: Tier };
+type JsonSpec = { name: string; schema: Record<string, unknown> };
+export type Out<T> = { value: T; model: string };
+
+async function callModel(model: string, { system, user, maxTokens = 4000 }: ChatOpts, json?: JsonSpec) {
+  const gptOss = model.startsWith("openai/gpt-oss");
+  const res = await groq().chat.completions.create({
+    model,
+    messages: [
+      { role: "system", content: system },
+      { role: "user", content: user },
+    ],
+    temperature: 0.2,
+    max_completion_tokens: maxTokens,
+    reasoning_effort: "low",
+    // gpt-oss: buang penalaran dari respons; Qwen: sembunyikan blok <think>.
+    ...(gptOss ? { include_reasoning: false } : { reasoning_format: "hidden" as const }),
+    ...(json && {
+      // Mode strict hanya didukung gpt-oss; model lain best-effort lalu divalidasi lewat JSON.parse.
+      response_format: { type: "json_schema", json_schema: { name: json.name, schema: json.schema, strict: gptOss } },
+    }),
+  });
+  const choice = res.choices[0];
+  const text = (choice?.message?.content ?? "").replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+  if (!text) throw new Error("Respons model kosong");
+  if (choice.finish_reason === "length") throw new Error("Respons model terpotong (bagian terlalu panjang)");
+  return text;
+}
 
 /**
- * Satu panggilan gpt-oss-120b. Batas tier gratis 8K token/menit (input + output),
- * jadi pemanggil wajib menjaga input kecil (lihat batasan karakter di llm.ts).
+ * Satu panggilan LLM menurut tier. Batas per MENIT → tunggu (tetap pakai model terbaik);
+ * batas per HARI → coba model berikutnya di rantai. Semua habis → RateLimited.
  */
-async function chat({ system, user, maxTokens = 4000 }: ChatOpts, json?: { name: string; schema: Record<string, unknown> }) {
-  try {
-    const res = await groq().chat.completions.create({
-      model: LLM_MODEL,
-      messages: [
-        { role: "system", content: system },
-        { role: "user", content: user },
-      ],
-      temperature: 0.2,
-      max_completion_tokens: maxTokens,
-      reasoning_effort: "low",
-      include_reasoning: false,
-      ...(json && {
-        response_format: { type: "json_schema", json_schema: { name: json.name, schema: json.schema, strict: true } },
-      }),
-    });
-    const choice = res.choices[0];
-    const text = choice?.message?.content?.trim() ?? "";
-    if (!text) throw new Error("Respons model kosong");
-    if (choice.finish_reason === "length") throw new Error("Respons model terpotong (bagian terlalu panjang)");
-    return text;
-  } catch (e) {
-    rethrowRateLimit(e);
+async function chat(opts: ChatOpts, json?: JsonSpec): Promise<Out<string>> {
+  let soonest = Infinity;
+  for (const model of CHAIN[opts.tier ?? "main"]) {
+    const until = exhaustedUntil.get(model) ?? 0;
+    if (until > Date.now()) {
+      soonest = Math.min(soonest, until);
+      continue;
+    }
+    try {
+      return { value: await callModel(model, opts, json), model };
+    } catch (e) {
+      const r = rateLimitInfo(e);
+      if (!r) throw e;
+      if (!r.daily) throw new RateLimited(Math.min(600, r.waitSec));
+      exhaustedUntil.set(model, Date.now() + r.waitSec * 1000);
+      soonest = Math.min(soonest, Date.now() + r.waitSec * 1000);
+    }
   }
+  throw new RateLimited(Math.min(600, Math.max(30, Math.ceil((soonest - Date.now()) / 1000))));
 }
 
 export const chatText = (opts: ChatOpts) => chat(opts);
 
-export async function chatJson<T>(opts: ChatOpts, name: string, schema: Record<string, unknown>): Promise<T> {
-  return JSON.parse(await chat(opts, { name, schema })) as T;
+export async function chatJson<T>(opts: ChatOpts, name: string, schema: Record<string, unknown>): Promise<Out<T>> {
+  const out = await chat(opts, { name, schema });
+  return { value: JSON.parse(out.value) as T, model: out.model };
 }
 
 export async function transcribeAudio(

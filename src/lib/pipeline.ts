@@ -18,7 +18,7 @@ import {
   type SpeechRegion,
   type StepState,
 } from "@/db/schema";
-import { LLM_MODEL, RateLimited, transcribeAudio } from "./groq";
+import { RateLimited, isBackupModel, transcribeAudio } from "./groq";
 import {
   BATCH_CHARS,
   finalMinutes,
@@ -27,6 +27,7 @@ import {
   tidyText,
   translateText,
   type MeetingContext,
+  type Minutes,
 } from "./llm";
 import { batchLines, paragraphs, transcriptLines, type SegLike } from "./llm-text";
 import { buildWhisperPrompt, findInaudible, flagFor } from "./transcript";
@@ -109,11 +110,17 @@ export async function runStep(meetingId: string): Promise<StepResult> {
   if (llm) return llm;
 
   // 4) Selesai — kumpulkan peringatan dari langkah yang gagal
-  const failed = await db
-    .select({ step: processingSteps.step, detail: processingSteps.detail })
+  const all = await db
+    .select({ step: processingSteps.step, status: processingSteps.status, detail: processingSteps.detail, state: processingSteps.state })
     .from(processingSteps)
-    .where(and(eq(processingSteps.meetingId, meetingId), eq(processingSteps.status, "error")));
-  const warning = failed.map((f) => `${STEP_NAMES[f.step] ?? f.step}: ${f.detail}`).join("\n") || null;
+    .where(eq(processingSteps.meetingId, meetingId));
+  const notes = [
+    ...all.filter((f) => f.status === "error").map((f) => `${STEP_NAMES[f.step] ?? f.step}: ${f.detail}`),
+    ...all
+      .filter((f) => f.status === "done" && f.state?.backup)
+      .map((f) => `${STEP_NAMES[f.step] ?? f.step}: dibuat dengan model cadangan karena kuota harian habis — bisa diproses ulang besok`),
+  ];
+  const warning = notes.join("\n") || null;
   await db.update(meetings).set({ status: "done", error: warning }).where(eq(meetings.id, meetingId));
   return { state: "done" };
 }
@@ -276,6 +283,9 @@ async function loadCtx(meeting: Meeting): Promise<Ctx> {
 }
 
 const part = (i: number, n: number) => ({ i, n });
+/** Tandai bila ada bagian yang dikerjakan model cadangan. */
+const withBackup = (s: StepState | null, model: string) => !!s?.backup || isBackupModel(model);
+const backupTag = (b: boolean) => (b ? " · model cadangan" : "");
 const label = (i: number, n: number) => (n > 1 ? `Bagian ${Math.min(i + 1, n)}/${n}` : "");
 
 const HANDLERS: Record<LlmStep, (c: Ctx, s: StepState | null) => Promise<Outcome>> = {
@@ -298,6 +308,7 @@ const HANDLERS: Record<LlmStep, (c: Ctx, s: StepState | null) => Promise<Outcome
         WHERE segment.id = v.id AND segment.meeting_id = ${c.meeting.id}`);
     }
     const roster = res.roster.filter((r) => /^P\d{1,2}$/.test(r.label));
+    const backup = withBackup(s, res.model);
     const finished = i + 1 >= n;
     if (finished) {
       await db.delete(participants).where(eq(participants.meetingId, c.meeting.id));
@@ -307,7 +318,11 @@ const HANDLERS: Record<LlmStep, (c: Ctx, s: StepState | null) => Promise<Outcome
         );
       }
     }
-    return { state: { i: i + 1, n, roster }, finished, detail: finished ? `${roster.length} pembicara` : label(i + 1, n) };
+    return {
+      state: { i: i + 1, n, roster, backup },
+      finished,
+      detail: finished ? `${roster.length} pembicara${backupTag(backup)}` : label(i + 1, n),
+    };
   },
 
   async tidy(c, s) {
@@ -315,10 +330,15 @@ const HANDLERS: Record<LlmStep, (c: Ctx, s: StepState | null) => Promise<Outcome
     const n = batches.length;
     const i = s?.i ?? 0;
     const parts = [...(s?.parts ?? [])];
-    if (n) parts[i] = await tidyText(c.llm, batches[i], part(i, n));
+    let backup = !!s?.backup;
+    if (n) {
+      const r = await tidyText(c.llm, batches[i], part(i, n));
+      parts[i] = r.value;
+      backup = withBackup(s, r.model);
+    }
     const finished = i + 1 >= n;
     if (finished) await saveDocument(c.meeting.id, "tidy", null, parts.join("\n\n"));
-    return { state: { i: i + 1, n, parts }, finished, detail: finished ? "Selesai" : label(i + 1, n) };
+    return { state: { i: i + 1, n, parts, backup }, finished, detail: finished ? `Selesai${backupTag(backup)}` : label(i + 1, n) };
   },
 
   async minutes(c, s) {
@@ -332,13 +352,15 @@ const HANDLERS: Record<LlmStep, (c: Ctx, s: StepState | null) => Promise<Outcome
 
     // Rapat panjang: catatan per bagian dulu (map), lalu satu notulen akhir (reduce).
     if (n > 1 && i < n) {
-      parts[i] = await minutesNotes(c.llm, lang, batches[i], part(i, n));
-      return { state: { i: i + 1, n, parts }, finished: false, detail: i + 1 < n ? label(i + 1, n) : "Menyusun notulen" };
+      const r = await minutesNotes(c.llm, lang, batches[i], part(i, n));
+      parts[i] = r.value;
+      return { state: { i: i + 1, n, parts, backup: withBackup(s, r.model) }, finished: false, detail: i + 1 < n ? label(i + 1, n) : "Menyusun notulen" };
     }
     const material = n > 1 ? parts.map((p, k) => `--- Bagian ${k + 1} ---\n${p}`).join("\n\n") : (batches[0] ?? []).join("\n");
-    const m = await finalMinutes(c.llm, lang, material, c.roster, n > 1);
-    await saveMinutes(c, m);
-    return { state: { i: n + 1, n, parts }, finished: true, detail: `${m.action_items.length} action item` };
+    const { value: m, model } = await finalMinutes(c.llm, lang, material, c.roster, n > 1);
+    await saveMinutes(c, m, model);
+    const backup = withBackup(s, model);
+    return { state: { i: n + 1, n, parts, backup }, finished: true, detail: `${m.action_items.length} action item${backupTag(backup)}` };
   },
 
   async translate(c, s) {
@@ -349,10 +371,15 @@ const HANDLERS: Record<LlmStep, (c: Ctx, s: StepState | null) => Promise<Outcome
     const n = batches.length;
     const i = s?.i ?? 0;
     const parts = [...(s?.parts ?? [])];
-    if (n) parts[i] = await translateText(c.llm, lang, batches[i], !c.tidy);
+    let backup = !!s?.backup;
+    if (n) {
+      const r = await translateText(c.llm, lang, batches[i], !c.tidy);
+      parts[i] = r.value;
+      backup = withBackup(s, r.model);
+    }
     const finished = i + 1 >= n;
     if (finished) await saveDocument(c.meeting.id, "translation", lang, parts.join("\n\n"));
-    return { state: { i: i + 1, n, parts }, finished, detail: finished ? lang : label(i + 1, n) };
+    return { state: { i: i + 1, n, parts, backup }, finished, detail: finished ? `${lang}${backupTag(backup)}` : label(i + 1, n) };
   },
 };
 
@@ -366,14 +393,14 @@ async function saveDocument(meetingId: string, kind: "tidy" | "translation", lan
 
 const clean = (v: string) => (v && v.trim() !== "-" ? v.trim() : null);
 
-async function saveMinutes(c: Ctx, m: Awaited<ReturnType<typeof finalMinutes>>) {
+async function saveMinutes(c: Ctx, m: Minutes, model: string) {
   const id = c.meeting.id;
   await db.batch([
     db.delete(minutes).where(eq(minutes.meetingId, id)),
     db.delete(topics).where(eq(topics.meetingId, id)),
     db.delete(decisions).where(eq(decisions.meetingId, id)),
     db.delete(actionItems).where(eq(actionItems.meetingId, id)),
-    db.insert(minutes).values({ meetingId: id, summary: m.ringkasan, raw: m, model: LLM_MODEL }),
+    db.insert(minutes).values({ meetingId: id, summary: m.ringkasan, raw: m, model }),
   ]);
   if (m.topik.length) {
     await db.insert(topics).values(m.topik.map((t, ord) => ({ meetingId: id, ord, title: t.judul, points: t.poin })));

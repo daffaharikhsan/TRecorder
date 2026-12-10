@@ -94,6 +94,7 @@ export type StepState = {
   n: number; // jumlah bagian
   parts?: string[]; // hasil teks per bagian (rapikan/terjemah/catatan notulen)
   roster?: Speaker[]; // daftar pembicara (perkiraan)
+  backup?: boolean; // ada bagian yang dibuat model cadangan (kuota harian model utama habis)
   attempts?: number; // percobaan gagal berturut-turut
 };
 
