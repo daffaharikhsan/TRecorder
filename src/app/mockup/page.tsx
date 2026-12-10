@@ -672,6 +672,7 @@ export default function MockupPage() {
   // ?s=0|1|2 untuk membuka layar tertentu langsung
   useEffect(() => {
     const s = Number(new URLSearchParams(location.search).get("s"));
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- hanya bantuan pratinjau mockup
     if (SCREENS[s]) setScreen(SCREENS[s]);
   }, []);
 
