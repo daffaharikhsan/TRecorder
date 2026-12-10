@@ -53,6 +53,8 @@ export type MeetingOptions = {
   minutesLang: string; // "Indonesia" | "English"
   speakers: boolean; // label pembicara per paragraf (perkiraan)
   translateTo: string | null;
+  /** Judul dibuat otomatis — boleh diganti judul dari notulen. */
+  autoTitle: boolean;
 };
 
 export const meetings = pgTable(
@@ -100,6 +102,9 @@ export const audioChunks = pgTable(
     speechRegions: jsonb("speech_regions").$type<SpeechRegion[]>(),
     rawText: text("raw_text"),
     status: chunkStatus("status").notNull().default("uploaded"),
+    /** Kapan potongan diambil untuk ditranskrip — klaim yang basi boleh diambil ulang. */
+    claimedAt: timestamp("claimed_at", { withTimezone: true }),
+    attempts: integer("attempts").notNull().default(0),
     error: text("error"),
   },
   (t) => [uniqueIndex("audio_chunk_meeting_idx").on(t.meetingId, t.idx)],

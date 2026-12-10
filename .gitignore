@@ -43,3 +43,6 @@ next-env.d.ts
 
 # data lokal
 /data
+
+# ffmpeg.wasm (disalin saat install)
+/public/ffmpeg

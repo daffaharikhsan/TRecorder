@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // ffmpeg.wasm hasil salinan (bukan kode kita)
+    "public/ffmpeg/**",
   ]),
 ]);
 
