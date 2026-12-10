@@ -15,11 +15,12 @@ import { cn } from "@/lib/utils";
 
 const PIECE_SEC = 10 * 60;
 const LANGS = [
+  ["", "AUTO"],
   ["id", "ID"],
   ["en", "EN"],
-  ["", "AUTO"],
+  ["zh", "中文"],
 ] as const;
-export const TRANSLATE_TO = ["English", "Indonesia", "日本語 (Jepang)", "中文 (Mandarin)", "한국어 (Korea)"];
+export const TRANSLATE_TO = ["English", "Indonesia", "日本語 (Jepang)", "繁體中文 (Mandarin Tradisional)", "한국어 (Korea)"];
 
 type Phase = "idle" | "recording" | "finishing" | "processing";
 
@@ -33,7 +34,7 @@ export function NewMeeting() {
   const [context, setContext] = useState("");
   const [terms, setTerms] = useState<string[]>([]);
   const [termInput, setTermInput] = useState("");
-  const [language, setLanguage] = useState("id");
+  const [language, setLanguage] = useState("");
   const [model, setModel] = useState("whisper-large-v3");
   const [opts, setOpts] = useState({ minutes: true, tidy: true, speakers: true, translate: false });
   const [minutesLang, setMinutesLang] = useState("Indonesia");

@@ -101,7 +101,7 @@ Aturan:
 - Bila baris memiliki nama/label pembicara ("Budi:"), tulis nama itu setelah timestamp, mis. "[00:01:02] Budi: …".
 - Perbaiki tanda baca, kapitalisasi, dan salah dengar yang jelas (pakai daftar istilah).
 - Hapus kata pengisi ("eee", "hmm", "apa namanya") dan pengulangan gagap.
-- JANGAN meringkas, menambah, atau membuang isi. Pertahankan bahasa aslinya.
+- JANGAN meringkas, menambah, atau membuang isi. Pertahankan bahasa aslinya: rapat bisa campuran Indonesia, Inggris, dan Mandarin — biarkan tiap bagian dalam bahasa yang diucapkan, jangan diterjemahkan. Mandarin tetap memakai aksara yang dipakai di transkrip.
 - Pertahankan "[tidak terdengar]" di posisinya. Bagian "[kurang jelas]" boleh diperbaiki bila maknanya jelas dari konteks; bila tidak, ganti bagian yang tak bermakna dengan "[tidak terdengar]".
 - Pisahkan paragraf dengan satu baris kosong. Keluarkan HANYA teks hasil.
 
