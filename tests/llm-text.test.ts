@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { batchLines, notesWordBudget, paragraphs, transcriptLines } from "../src/lib/llm-text.ts";
+import { batchLines, notesWordBudget, paragraphs, textCost, transcriptLines } from "../src/lib/llm-text.ts";
 
 test("batchLines menjaga batas karakter tanpa memecah baris", () => {
   const b = batchLines(["aaaa", "bbbb", "cccc", "dd"], 10);
@@ -32,4 +32,10 @@ test("paragraphs & notesWordBudget", () => {
   assert.equal(notesWordBudget(1), 200);
   assert.equal(notesWordBudget(13), 100);
   assert.equal(notesWordBudget(100), 60);
+});
+
+test("aksara CJK dihitung lebih berat saat membagi batch", () => {
+  assert.equal(textCost("ab我們"), 2 + 2 * 3);
+  assert.equal(batchLines(["我們開會討論", "我們開會討論"], 30).length, 2);
+  assert.equal(batchLines(["abcdefghijk", "abcdefghijk"], 30).length, 1);
 });

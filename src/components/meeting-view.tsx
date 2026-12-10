@@ -377,10 +377,10 @@ function Results({
 }) {
   const tabs: Tab[] = [
     ...(data.minutes ? (["Notulen"] as const) : []),
+    ...(data.translation ? (["Terjemahan"] as const) : []),
     ...(data.tidy ? (["Teks rapi"] as const) : []),
     "Transkrip",
     "Teks asli",
-    ...(data.translation ? (["Terjemahan"] as const) : []),
   ];
   const [picked, setTab] = useState<Tab | null>(null);
   const tab = picked && tabs.includes(picked) ? picked : tabs[0];
@@ -409,7 +409,7 @@ function Results({
       {tab === "Transkrip" && <TranscriptTab data={data} names={names} />}
       {tab === "Teks asli" && <RawTab text={rawText} partial={data.status !== "done"} />}
       {tab === "Terjemahan" && data.translation && (
-        <TextTab label={`Terjemahan · ${data.translation.lang ?? ""}`} hint="Diterjemahkan dari teks rapi/transkrip." text={data.translation.content} />
+        <TextTab label={`Terjemahan · ${data.translation.lang ?? ""}`} hint="Dirapikan & diterjemahkan dari transkrip; nama dan istilah dibiarkan asli." text={data.translation.content} />
       )}
     </>
   );
@@ -698,15 +698,15 @@ function ReprocessDialog({
     translate: false,
   });
   const [minutesLang, setMinutesLang] = useState(data.options.minutesLang);
-  const [translateTo, setTranslateTo] = useState(data.options.translateTo ?? "English");
+  const [translateTo, setTranslateTo] = useState(data.options.translateTo ?? "Indonesia");
   const [context, setContext] = useState(data.context ?? "");
   const [glossary, setGlossary] = useState(data.glossary ?? "");
   const set = (k: LlmStep) => (v: boolean) => setSteps((s) => ({ ...s, [k]: v }));
   const rows: [LlmStep, string, string][] = [
     ["minutes", "Notulen", "Ringkasan, peserta, keputusan, action item"],
-    ["tidy", "Rapikan teks", "Paragraf & tanda baca"],
+    ["tidy", "Rapikan teks", "Dalam bahasa aslinya"],
     ["speakers", "Label pembicara", "Perkiraan dari pola percakapan"],
-    ["translate", "Terjemahan", "Ke bahasa lain"],
+    ["translate", "Terjemahan", "Dirapikan sekaligus diterjemahkan"],
   ];
 
   useEffect(() => {

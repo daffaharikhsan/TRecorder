@@ -10,18 +10,27 @@ export type SegLike = {
 };
 
 /** Kelompokkan baris menjadi batch ≤ maxChars (menjaga input LLM di bawah batas token/menit Groq). */
+const CJK = /[\u3000-\u9fff\uac00-\ud7af\uff00-\uffef]/g;
+
+/** "Bobot" teks ≈ jumlah karakter, tapi aksara CJK dihitung 3× karena jauh lebih padat token
+ *  (dan hasil terjemahannya ke Indonesia jauh lebih panjang). */
+export function textCost(s: string) {
+  return s.length + 2 * (s.match(CJK)?.length ?? 0);
+}
+
 export function batchLines(lines: string[], maxChars: number): string[][] {
   const batches: string[][] = [];
   let cur: string[] = [];
   let n = 0;
   for (const line of lines) {
-    if (cur.length && n + line.length + 1 > maxChars) {
+    const cost = textCost(line) + 1;
+    if (cur.length && n + cost > maxChars) {
       batches.push(cur);
       cur = [];
       n = 0;
     }
     cur.push(line);
-    n += line.length + 1;
+    n += cost;
   }
   if (cur.length) batches.push(cur);
   return batches;

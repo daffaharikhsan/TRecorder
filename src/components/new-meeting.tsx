@@ -20,7 +20,7 @@ const LANGS = [
   ["en", "EN"],
   ["zh", "中文"],
 ] as const;
-export const TRANSLATE_TO = ["English", "Indonesia", "日本語 (Jepang)", "繁體中文 (Mandarin Tradisional)", "한국어 (Korea)"];
+export const TRANSLATE_TO = ["Indonesia", "English", "日本語 (Jepang)", "繁體中文 (Mandarin Tradisional)", "한국어 (Korea)"];
 
 type Phase = "idle" | "recording" | "finishing" | "processing";
 
@@ -36,9 +36,9 @@ export function NewMeeting() {
   const [termInput, setTermInput] = useState("");
   const [language, setLanguage] = useState("");
   const [model, setModel] = useState("whisper-large-v3");
-  const [opts, setOpts] = useState({ minutes: true, tidy: true, speakers: true, translate: false });
+  const [opts, setOpts] = useState({ minutes: true, tidy: false, speakers: true, translate: true });
   const [minutesLang, setMinutesLang] = useState("Indonesia");
-  const [translateTo, setTranslateTo] = useState("English");
+  const [translateTo, setTranslateTo] = useState("Indonesia");
   const setOpt = (k: keyof typeof opts) => (v: boolean) => setOpts((o) => ({ ...o, [k]: v }));
 
   const input = (): MeetingInput => ({
@@ -357,9 +357,9 @@ export function NewMeeting() {
               </div>
             )}
           </OptionRow>
-          <OptionRow title="Rapikan teks" desc="Paragraf & tanda baca, tanpa meringkas" on={opts.tidy} onChange={setOpt("tidy")} />
+          <OptionRow title="Rapikan teks" desc="Dalam bahasa aslinya (campuran tetap campuran)" on={opts.tidy} onChange={setOpt("tidy")} />
           <OptionRow title="Label pembicara" badge="Perkiraan" desc="Ditebak dari pola percakapan, bisa dikoreksi" on={opts.speakers} onChange={setOpt("speakers")} />
-          <OptionRow title="Terjemahkan" desc="Ke bahasa lain" on={opts.translate} onChange={setOpt("translate")}>
+          <OptionRow title="Terjemahkan" desc="Dirapikan sekaligus, semua bagian campuran ikut diterjemahkan" on={opts.translate} onChange={setOpt("translate")}>
             {opts.translate && (
               <select value={translateTo} onChange={(e) => setTranslateTo(e.target.value)} className="field w-auto py-2">
                 {TRANSLATE_TO.map((l) => <option key={l}>{l}</option>)}

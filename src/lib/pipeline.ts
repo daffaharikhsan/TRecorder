@@ -30,6 +30,7 @@ import {
 } from "./llm";
 import { batchLines, paragraphs, transcriptLines, type SegLike } from "./llm-text";
 import { buildWhisperPrompt, findInaudible, flagFor } from "./transcript";
+import { toTaiwan } from "./zh";
 
 /**
  * Pipeline digerakkan browser: setiap panggilan mengerjakan SATU unit kerja
@@ -151,7 +152,9 @@ async function transcribeNext(meeting: Meeting, chunks: { idx: number; rawText: 
   try {
     if (!chunk.blob_url) throw new Error("Audio potongan sudah tidak tersedia");
     const terms = (await db.select({ term: glossaryTerms.term }).from(glossaryTerms)).map((g) => g.term);
-    const prev = chunks.find((c) => c.idx === chunk.idx - 1)?.rawText ?? null;
+    // Mode AUTO (rapat campuran bahasa): jangan pancing dengan teks potongan sebelumnya,
+    // karena Whisper cenderung ikut bahasa prompt dan malah menerjemahkan.
+    const prev = meeting.language ? (chunks.find((c) => c.idx === chunk.idx - 1)?.rawText ?? null) : null;
     const result = await transcribeAudio(await readBlob(chunk.blob_url), {
       model: meeting.whisperModel,
       language: meeting.language,
@@ -166,7 +169,7 @@ async function transcribeNext(meeting: Meeting, chunks: { idx: number; rawText: 
         idx: base + i,
         startSec: chunk.start_sec + s.start,
         endSec: chunk.start_sec + s.end,
-        text: s.text.trim(),
+        text: toTaiwan(s.text.trim()), // Teks asli (raw_text) tetap persis keluaran Whisper
         flag: flagFor(s),
         avgLogprob: s.avg_logprob ?? null,
         noSpeechProb: s.no_speech_prob ?? null,
@@ -346,7 +349,7 @@ const HANDLERS: Record<LlmStep, (c: Ctx, s: StepState | null) => Promise<Outcome
     const n = batches.length;
     const i = s?.i ?? 0;
     const parts = [...(s?.parts ?? [])];
-    if (n) parts[i] = await translateText(lang, batches[i]);
+    if (n) parts[i] = await translateText(c.llm, lang, batches[i], !c.tidy);
     const finished = i + 1 >= n;
     if (finished) await saveDocument(c.meeting.id, "translation", lang, parts.join("\n\n"));
     return { state: { i: i + 1, n, parts }, finished, detail: finished ? lang : label(i + 1, n) };
@@ -354,6 +357,7 @@ const HANDLERS: Record<LlmStep, (c: Ctx, s: StepState | null) => Promise<Outcome
 };
 
 async function saveDocument(meetingId: string, kind: "tidy" | "translation", lang: string | null, content: string) {
+  content = toTaiwan(content);
   await db
     .insert(documents)
     .values({ meetingId, kind, lang, content })
