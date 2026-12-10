@@ -92,6 +92,10 @@ export async function registerChunk(input: {
   if (!UUID.test(input.meetingId) || !url.hostname.endsWith(".blob.vercel-storage.com") || !url.pathname.startsWith(`/meetings/${input.meetingId}/`)) {
     throw new Error("Data potongan tidak valid");
   }
+  // Potongan hanya boleh ditambahkan selama fase unggah (unggah ulang yang telat tidak
+  // boleh membuat potongan baru setelah transkrip selesai & audio dibersihkan).
+  const meeting = await db.query.meetings.findFirst({ where: eq(meetings.id, input.meetingId), columns: { status: true } });
+  if (meeting?.status !== "uploading") throw new Error("Rapat ini sudah tidak menerima audio");
   const values = {
     meetingId: input.meetingId,
     idx: Math.floor(input.idx),
@@ -115,6 +119,9 @@ export async function finalizeUpload(meetingId: string, convertDetail?: string, 
     .from(audioChunks)
     .where(eq(audioChunks.meetingId, meetingId));
   if (!stat?.n) throw new Error("Belum ada audio yang terunggah");
+  const meeting = await db.query.meetings.findFirst({ where: eq(meetings.id, meetingId), columns: { status: true, options: true } });
+  if (!meeting) throw new Error("Rapat tidak ditemukan");
+  if (meeting.status !== "uploading") return; // sudah difinalisasi (klik ganda / tab lain)
 
   const update: Partial<typeof meetings.$inferInsert> = { status: "processing", durationSec: stat.dur, error: null };
   if (patch) {
@@ -122,21 +129,24 @@ export async function finalizeUpload(meetingId: string, convertDetail?: string, 
     Object.assign(update, { ...c, title: c.title || undefined });
     if (!c.title) delete update.title;
   }
-  const [m] = await db.update(meetings).set(update).where(eq(meetings.id, meetingId)).returning({ options: meetings.options });
+  const options = update.options ?? meeting.options;
+  // Langkah dijadwalkan dulu, status "processing" paling akhir → pipeline tidak pernah
+  // melihat rapat yang sedang diproses tanpa daftar langkah.
   await setStep(meetingId, "convert", "done", convertDetail ?? `${stat.n} potongan`);
   await setStep(meetingId, "transcribe", "pending", null);
   await setStep(meetingId, "cleanup", "pending", null);
   await queueLlmSteps(meetingId, {
-    speakers: m.options.speakers,
-    tidy: m.options.tidy,
-    minutes: m.options.minutes,
-    translate: !!m.options.translateTo,
+    speakers: options.speakers,
+    tidy: options.tidy,
+    minutes: options.minutes,
+    translate: !!options.translateTo,
   });
+  await db.update(meetings).set(update).where(and(eq(meetings.id, meetingId), eq(meetings.status, "uploading")));
   revalidatePath("/", "layout");
 }
 
-/** Jadwalkan langkah LLM yang dipilih (status pending, progres dikosongkan). */
-async function queueLlmSteps(meetingId: string, which: Record<LlmStep, boolean>) {
+/** Query penjadwalan langkah LLM yang dipilih (status pending, progres dikosongkan); null bila tidak ada. */
+function queueLlmSteps(meetingId: string, which: Record<LlmStep, boolean>) {
   const rows = LLM_STEPS.filter((s) => which[s]).map((step) => ({
     meetingId,
     step,
@@ -147,8 +157,8 @@ async function queueLlmSteps(meetingId: string, which: Record<LlmStep, boolean>)
     startedAt: null,
     finishedAt: null,
   }));
-  if (!rows.length) return;
-  await db
+  if (!rows.length) return null;
+  return db
     .insert(processingSteps)
     .values(rows)
     .onConflictDoUpdate({
@@ -205,6 +215,10 @@ export async function reprocessMeeting(meetingId: string, input: ReprocessInput)
     ops.push(db.delete(decisions).where(eq(decisions.meetingId, meetingId)));
     ops.push(db.delete(actionItems).where(eq(actionItems.meetingId, meetingId)));
   }
+  // Langkah dijadwalkan dalam batch yang sama (atomik) agar pemanggilan /step yang
+  // kebetulan berjalan tidak melihat rapat "processing" tanpa langkah lalu menandainya selesai.
+  const queue = queueLlmSteps(meetingId, steps);
+  if (queue) ops.push(queue);
   ops.push(
     db
       .update(meetings)
@@ -218,7 +232,6 @@ export async function reprocessMeeting(meetingId: string, input: ReprocessInput)
       .where(eq(meetings.id, meetingId)),
   );
   await db.batch(ops as [(typeof ops)[number], ...(typeof ops)[number][]]);
-  await queueLlmSteps(meetingId, steps);
   revalidatePath("/", "layout");
 }
 

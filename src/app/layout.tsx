@@ -19,10 +19,7 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: [
-    { media: "(prefers-color-scheme: dark)", color: "#000000" },
-    { media: "(prefers-color-scheme: light)", color: "#f2f2f2" },
-  ],
+  themeColor: "#000000", // aplikasi selalu gelap
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

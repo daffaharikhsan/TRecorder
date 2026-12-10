@@ -53,3 +53,11 @@ test("buildWhisperPrompt & fmtTime", () => {
   assert.equal(fmtTime(3725.9), "01:02:05");
   assert.equal(fmtTime(65, false), "01:05");
 });
+
+test("prompt Whisper membatasi ekor teks Mandarin", async () => {
+  const { buildWhisperPrompt } = await import("../src/lib/transcript.ts");
+  const { textCost } = await import("../src/lib/text-cost.ts");
+  const prompt = buildWhisperPrompt([], "我們開會討論預算".repeat(80))!;
+  assert.ok(textCost(prompt) <= 400, `cost ${textCost(prompt)}`);
+  assert.equal(buildWhisperPrompt(["Andi"], "rapat ".repeat(100))!.length <= 406, true);
+});

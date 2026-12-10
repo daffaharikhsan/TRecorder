@@ -1,14 +1,15 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
-import { ArrowRight, Download, FileAudio, Mic, Pause, Play, Square, Upload, X } from "lucide-react";
+import { ArrowRight, Download, FileAudio, Mic, Pause, Play, RotateCw, Square, Upload, X } from "lucide-react";
 import { createMeeting, finalizeUpload, type MeetingInput } from "@/app/(app)/actions";
 import { GlyphBars } from "@/components/glyph-bars";
-import { DotProgress, Field, Label, Panel, Pill, PrimaryButton, Toggle } from "@/components/nd";
+import { DotProgress, Field, GhostButton, Label, Panel, Pill, PrimaryButton, Toggle } from "@/components/nd";
 import { processAudio } from "@/lib/audio/process";
-import { MeetingRecorder } from "@/lib/audio/recorder";
+import { MeetingRecorder, canCaptureTab } from "@/lib/audio/recorder";
+import { setLeaveWarning } from "@/lib/audio/recording-guard";
 import { fmtMB, uploadChunk } from "@/lib/audio/upload";
 import { fmtTime } from "@/lib/transcript";
 import { cn } from "@/lib/utils";
@@ -22,7 +23,11 @@ const LANGS = [
 ] as const;
 export const TRANSLATE_TO = ["Indonesia", "English", "日本語 (Jepang)", "繁體中文 (Mandarin Tradisional)", "한국어 (Korea)"];
 
-type Phase = "idle" | "recording" | "finishing" | "processing";
+// starting = minta izin mikrofon & buat rapat; review = rekaman selesai tapi ada bagian gagal terunggah.
+type Phase = "idle" | "starting" | "recording" | "finishing" | "review" | "processing";
+type FailedPiece = { file: File; offset: number };
+
+const noopSubscribe = () => () => {};
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -66,12 +71,21 @@ export function NewMeeting() {
     if (phase === "idle") return;
     const warn = (e: BeforeUnloadEvent) => e.preventDefault();
     window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
+    // Link di dalam aplikasi (riwayat, keluar) juga minta konfirmasi.
+    setLeaveWarning(
+      phase === "processing"
+        ? "Unggahan sedang berjalan. Tinggalkan halaman ini?"
+        : "Rekaman sedang berjalan. Tinggalkan halaman? Rekaman akan dihentikan; bagian yang sudah tersimpan tetap diproses.",
+    );
+    return () => {
+      window.removeEventListener("beforeunload", warn);
+      setLeaveWarning(null);
+    };
   }, [phase]);
 
   /* ---- Alur unggah file ---- */
   async function startUpload() {
-    if (!file) return;
+    if (!file || phase !== "idle") return;
     setPhase("processing");
     try {
       setProgress({ label: "Konversi audio", ratio: 0 });
@@ -95,68 +109,146 @@ export function NewMeeting() {
   const level = useRef(0);
   const rec = useRef({ meetingId: "", idx: 0, offset: 0, queue: Promise.resolve() as Promise<void> });
   const [includeTab, setIncludeTab] = useState(false);
+  const tabSupported = useSyncExternalStore(noopSubscribe, canCaptureTab, () => false);
   const [elapsed, setElapsed] = useState(0);
   const [paused, setPaused] = useState(false);
   const [saved, setSaved] = useState(0);
-  const [failed, setFailed] = useState<File[]>([]);
+  // Bagian yang gagal terunggah: disimpan di ref (untuk logika) + state (untuk tampilan).
+  const failedRef = useRef<FailedPiece[]>([]);
+  const [failed, setFailedState] = useState<FailedPiece[]>([]);
+  const setFailed = (f: FailedPiece[]) => {
+    failedRef.current = f;
+    setFailedState(f);
+  };
+
+  async function uploadPiece(piece: File, offset: number) {
+    const r = rec.current;
+    const res = await processAudio(piece);
+    for (const c of res.chunks) await uploadChunk(r.meetingId, r.idx++, c, offset);
+    return res.durationSec;
+  }
 
   async function handlePiece(piece: File) {
     const r = rec.current;
+    const offset = r.offset;
     try {
-      const res = await processAudio(piece);
-      for (const c of res.chunks) await uploadChunk(r.meetingId, r.idx++, c, r.offset);
-      r.offset += res.durationSec;
+      r.offset += await uploadPiece(piece, offset);
       setSaved((n) => n + 1);
     } catch (e) {
       r.offset += PIECE_SEC; // perkiraan agar timestamp potongan berikutnya tetap masuk akal
-      setFailed((f) => [...f, piece]);
-      toast.error(`Satu bagian rekaman gagal diunggah: ${errMsg(e)}. Unduh bagian itu sebelum menutup halaman.`);
+      setFailed([...failedRef.current, { file: piece, offset }]);
+      toast.error(`Satu bagian rekaman gagal diunggah: ${errMsg(e)}. Akan dicoba lagi saat rekaman selesai.`);
+    }
+  }
+
+  /** Coba unggah ulang bagian yang gagal; sisakan yang masih gagal. */
+  async function retryFailed() {
+    const remaining: FailedPiece[] = [];
+    for (const [i, f] of failedRef.current.entries()) {
+      setProgress({ label: `Mengunggah ulang bagian gagal ${i + 1}/${failedRef.current.length}`, ratio: i / failedRef.current.length });
+      try {
+        await uploadPiece(f.file, f.offset);
+        setSaved((n) => n + 1);
+      } catch {
+        remaining.push(f);
+      }
+    }
+    setFailed(remaining);
+  }
+
+  async function finishRecording() {
+    setPhase("finishing");
+    try {
+      await finalizeUpload(rec.current.meetingId, undefined, input());
+      setPhase("idle"); // lepas peringatan "tinggalkan halaman" sebelum pindah
+      router.push(`/m/${rec.current.meetingId}`);
+    } catch (e) {
+      toast.error(errMsg(e));
+      setPhase("review");
     }
   }
 
   async function startRecording() {
+    if (phase !== "idle") return; // cegah ketuk ganda
+    setPhase("starting");
+    rec.current = { meetingId: "", idx: 0, offset: 0, queue: Promise.resolve() };
+    setSaved(0);
+    setFailed([]);
+    setElapsed(0);
+    const r = new MeetingRecorder({
+      includeTab: includeTab && tabSupported,
+      pieceSec: PIECE_SEC,
+      onPiece: (piece) => {
+        rec.current.queue = rec.current.queue.then(() => handlePiece(piece));
+      },
+      onLevel: (v) => (level.current = v),
+      onTick: setElapsed,
+      onWarning: (msg) => toast.warning(msg),
+    });
+    // Mikrofon dulu, baru rapat dibuat → izin ditolak tidak meninggalkan rapat kosong.
     try {
-      const meetingId = await createMeeting({ ...input(), source: "record" });
-      rec.current = { meetingId, idx: 0, offset: 0, queue: Promise.resolve() };
-      setSaved(0);
-      setFailed([]);
-      setElapsed(0);
-      const r = new MeetingRecorder({
-        includeTab,
-        pieceSec: PIECE_SEC,
-        onPiece: (piece) => {
-          rec.current.queue = rec.current.queue.then(() => handlePiece(piece));
-        },
-        onLevel: (v) => (level.current = v),
-        onTick: setElapsed,
-      });
       await r.start();
-      if (includeTab && !r.tabAudio) toast.warning("Audio tab tidak ikut dibagikan — hanya mikrofon yang direkam.");
-      recorder.current = r;
-      setPaused(false);
-      setPhase("recording");
     } catch (e) {
       toast.error(`Tidak bisa mulai merekam: ${errMsg(e)}`);
+      setPhase("idle");
+      return;
     }
+    try {
+      rec.current.meetingId = await createMeeting({ ...input(), source: "record" });
+    } catch (e) {
+      await r.stop();
+      toast.error(`Tidak bisa membuat rapat: ${errMsg(e)}`);
+      setPhase("idle");
+      return;
+    }
+    if (includeTab && tabSupported && !r.tabAudio) toast.warning("Audio tab tidak ikut dibagikan — hanya mikrofon yang direkam.");
+    recorder.current = r;
+    setPaused(false);
+    setPhase("recording");
   }
 
   async function stopRecording() {
     const r = recorder.current;
     if (!r) return;
+    recorder.current = null;
     setPhase("finishing");
     setProgress({ label: "Menyimpan bagian terakhir", ratio: 0.5 });
     await r.stop();
-    recorder.current = null;
     await rec.current.queue;
-    try {
-      await finalizeUpload(rec.current.meetingId, undefined, input());
-      router.push(`/m/${rec.current.meetingId}`);
-    } catch (e) {
-      toast.error(errMsg(e));
-      setPhase("idle");
-      setProgress(null);
+    if (failedRef.current.length) await retryFailed();
+    if (failedRef.current.length) {
+      toast.error("Ada bagian rekaman yang belum terunggah. Coba lagi atau unduh sebagai cadangan.");
+      setPhase("review");
+      return;
     }
+    await finishRecording();
   }
+
+  async function retryFromReview() {
+    setPhase("finishing");
+    await retryFailed();
+    if (failedRef.current.length) {
+      toast.error("Masih gagal. Cek koneksi lalu coba lagi.");
+      setPhase("review");
+    } else await finishRecording();
+  }
+
+  // Pindah halaman saat merekam: hentikan perekam & proses bagian yang sudah tersimpan
+  // (tanpa ini mikrofon tetap menyala dan rapat macet di status "uploading").
+  useEffect(() => {
+    const state = rec;
+    const active = recorder;
+    return () => {
+      const r = active.current;
+      if (!r) return;
+      active.current = null;
+      void (async () => {
+        await r.stop();
+        await state.current.queue;
+        if (state.current.meetingId) await finalizeUpload(state.current.meetingId).catch(() => undefined);
+      })();
+    };
+  }, []);
 
   function togglePause() {
     const r = recorder.current;
@@ -192,10 +284,12 @@ export function NewMeeting() {
           <div className="mt-6">
             <GlyphBars levelRef={level} active={recording && !paused} />
           </div>
-          <div className="mt-6 flex items-center justify-between gap-3 border-t pt-4">
-            <span className="text-sm">Sertakan audio tab (rapat online)</span>
-            <Toggle on={includeTab} onChange={setIncludeTab} disabled={busy} label="Sertakan audio tab" />
-          </div>
+          {tabSupported && (
+            <div className="mt-6 flex items-center justify-between gap-3 border-t pt-4">
+              <span className="text-sm">Sertakan audio tab (rapat online)</span>
+              <Toggle on={includeTab} onChange={setIncludeTab} disabled={busy} label="Sertakan audio tab" />
+            </div>
+          )}
           <div className="mt-6 flex items-center gap-4">
             {recording ? (
               <>
@@ -231,16 +325,23 @@ export function NewMeeting() {
           {failed.length > 0 && (
             <div className="mt-4 space-y-2 rounded-2xl border border-signal/40 p-3">
               <div className="label-mono text-signal">Gagal terunggah — unduh sebagai cadangan</div>
-              {failed.map((f, i) => (
-                <a
-                  key={i}
-                  href={URL.createObjectURL(f)}
-                  download={f.name}
-                  className="label-mono flex items-center gap-2 text-muted-foreground hover:text-foreground"
-                >
-                  <Download className="size-3.5" /> {f.name} · {fmtMB(f.size)}
-                </a>
+              {failed.map((f) => (
+                <FailedLink key={f.file.name + f.offset} file={f.file} />
               ))}
+              {phase === "review" && (
+                <div className="flex flex-wrap gap-2 pt-2">
+                  <GhostButton onClick={retryFromReview}>
+                    <RotateCw className="size-3.5" /> Coba unggah lagi
+                  </GhostButton>
+                  <GhostButton
+                    onClick={() =>
+                      confirm("Proses rapat tanpa bagian yang gagal? Pastikan sudah diunduh sebagai cadangan.") && finishRecording()
+                    }
+                  >
+                    Proses tanpa bagian ini
+                  </GhostButton>
+                </div>
+              )}
             </div>
           )}
         </Panel>
@@ -269,7 +370,10 @@ export function NewMeeting() {
               type="file"
               accept="audio/*,video/*,.m4a,.opus,.aac,.flac,.amr"
               className="hidden"
-              onChange={(e) => e.target.files?.[0] && setFile(e.target.files[0])}
+              onChange={(e) => {
+                if (e.target.files?.[0]) setFile(e.target.files[0]);
+                e.target.value = ""; // agar memilih file yang sama lagi tetap terdeteksi
+              }}
             />
             <span className="grid size-14 place-items-center rounded-full border bg-card">
               <Upload className="size-5" />
@@ -294,6 +398,8 @@ export function NewMeeting() {
         </Panel>
       </div>
 
+      {/* Saat konversi/unggah berjalan, isian dikunci agar tidak berubah diam-diam (nilainya dibaca di akhir). */}
+      <fieldset disabled={phase === "processing" || phase === "starting" || phase === "finishing"} className="min-w-0 space-y-5">
       {/* ---------- Detail ---------- */}
       <Panel className="space-y-4">
         <Label>Detail rapat</Label>
@@ -378,6 +484,7 @@ export function NewMeeting() {
           </div>
         </div>
       </Panel>
+      </fieldset>
 
       {/* ---------- Aksi ---------- */}
       {progress && busy && phase !== "recording" && (
@@ -398,6 +505,17 @@ export function NewMeeting() {
         </div>
       )}
     </div>
+  );
+}
+
+/** Link unduh cadangan; object URL dibuat sekali dan dilepas saat tidak dipakai. */
+function FailedLink({ file }: { file: File }) {
+  const url = useMemo(() => URL.createObjectURL(file), [file]);
+  useEffect(() => () => URL.revokeObjectURL(url), [url]);
+  return (
+    <a href={url} download={file.name} className="label-mono flex items-center gap-2 text-muted-foreground hover:text-foreground">
+      <Download className="size-3.5" /> {file.name} · {fmtMB(file.size)}
+    </a>
   );
 }
 

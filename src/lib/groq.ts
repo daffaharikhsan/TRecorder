@@ -3,7 +3,6 @@ import Groq, { toFile } from "groq-sdk";
 import type { WhisperSegment } from "./transcript";
 
 export const WHISPER_MODELS = ["whisper-large-v3", "whisper-large-v3-turbo"] as const;
-export type WhisperModel = (typeof WHISPER_MODELS)[number];
 
 let client: Groq | undefined;
 function groq() {
@@ -30,8 +29,7 @@ export const MODELS = {
   light: "openai/gpt-oss-20b",
   backup: "qwen/qwen3.8-27b",
 } as const;
-export type Tier = "main" | "light";
-export const LLM_MODEL = MODELS.main;
+type Tier = "main" | "light";
 const CHAIN: Record<Tier, string[]> = {
   main: [MODELS.main, MODELS.backup],
   light: [MODELS.light, MODELS.backup],
@@ -58,14 +56,16 @@ function rethrowRateLimit(e: unknown): never {
 
 type ChatOpts = { system: string; user: string; maxTokens?: number; tier?: Tier };
 type JsonSpec = { name: string; schema: Record<string, unknown> };
-export type Out<T> = { value: T; model: string };
+type Out<T> = { value: T; model: string };
 
 async function callModel(model: string, { system, user, maxTokens = 4000 }: ChatOpts, json?: JsonSpec) {
   const gptOss = model.startsWith("openai/gpt-oss");
+  // Selain gpt-oss: mode JSON biasa + skema ditulis di prompt (hasilnya tetap divalidasi pemanggil).
+  const sys = json && !gptOss ? `${system}\n\nBalas HANYA dengan JSON valid sesuai skema berikut:\n${JSON.stringify(json.schema)}` : system;
   const res = await groq().chat.completions.create({
     model,
     messages: [
-      { role: "system", content: system },
+      { role: "system", content: sys },
       { role: "user", content: user },
     ],
     temperature: 0.2,
@@ -74,8 +74,9 @@ async function callModel(model: string, { system, user, maxTokens = 4000 }: Chat
     // gpt-oss: buang penalaran dari respons; Qwen: sembunyikan blok <think>.
     ...(gptOss ? { include_reasoning: false } : { reasoning_format: "hidden" as const }),
     ...(json && {
-      // Mode strict hanya didukung gpt-oss; model lain best-effort lalu divalidasi lewat JSON.parse.
-      response_format: { type: "json_schema", json_schema: { name: json.name, schema: json.schema, strict: gptOss } },
+      response_format: gptOss
+        ? { type: "json_schema" as const, json_schema: { name: json.name, schema: json.schema, strict: true } }
+        : { type: "json_object" as const },
     }),
   });
   const choice = res.choices[0];
@@ -114,7 +115,9 @@ export const chatText = (opts: ChatOpts) => chat(opts);
 
 export async function chatJson<T>(opts: ChatOpts, name: string, schema: Record<string, unknown>): Promise<Out<T>> {
   const out = await chat(opts, { name, schema });
-  return { value: JSON.parse(out.value) as T, model: out.model };
+  // Model non-strict kadang membungkus JSON dengan ```json … ```.
+  const raw = out.value.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  return { value: JSON.parse(raw) as T, model: out.model };
 }
 
 export async function transcribeAudio(

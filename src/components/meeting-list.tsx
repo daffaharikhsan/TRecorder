@@ -9,11 +9,13 @@ import { Label, StatusDot } from "@/components/nd";
 import { fmtTime } from "@/lib/transcript";
 import { cn } from "@/lib/utils";
 import { useCloseDrawer } from "@/components/app-shell";
+import { confirmLeave } from "@/lib/audio/recording-guard";
 
 type Item = { id: string; title: string; createdAt: string; durationSec: number | null; status: string };
 
 const fmtDate = (iso: string) =>
-  new Intl.DateTimeFormat("id-ID", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })
+  // Zona waktu tetap agar render server (UTC) dan browser sama → tidak ada hydration mismatch.
+  new Intl.DateTimeFormat("id-ID", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Jakarta" })
     .format(new Date(iso))
     .toUpperCase();
 
@@ -41,7 +43,10 @@ export function MeetingList({ meetings }: { meetings: Item[] }) {
             <Link
               key={m.id}
               href={`/m/${m.id}`}
-              onClick={onNavigate}
+              onClick={(e) => {
+                if (!confirmLeave()) return e.preventDefault();
+                onNavigate();
+              }}
               className={cn(
                 "flex items-center gap-3 rounded-2xl border border-transparent px-3 py-3 transition-colors hover:bg-card",
                 active && "border-border bg-card",
@@ -63,7 +68,7 @@ export function MeetingList({ meetings }: { meetings: Item[] }) {
         })}
         {!shown.length && <p className="px-3 py-4 text-sm text-muted-foreground">{q ? "Tidak ditemukan." : "Belum ada rapat."}</p>}
       </nav>
-      <form action={logout}>
+      <form action={logout} onSubmit={(e) => !confirmLeave() && e.preventDefault()}>
         <button className="label-mono flex items-center gap-2 px-3 py-2 text-muted-foreground hover:text-foreground">
           <LogOut className="size-3.5" /> Keluar
         </button>
@@ -71,7 +76,6 @@ export function MeetingList({ meetings }: { meetings: Item[] }) {
     </>
   );
 }
-
 
 export function MeetingListSkeleton() {
   return (

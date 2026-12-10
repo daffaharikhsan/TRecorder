@@ -1,42 +1,28 @@
 # TRecorder
 
-Web pribadi untuk merekam/mengunggah audio rapat kerja lalu menghasilkan teks asli, transkrip berwaktu, teks rapi, notulen, dan terjemahan.
+Web pribadi untuk merekam atau mengunggah audio rapat kerja, lalu menghasilkan **teks asli, transkrip berwaktu, notulen, dan terjemahan Bahasa Indonesia** — termasuk rapat campuran Indonesia/Inggris/Mandarin. Bisa dipasang di iPhone sebagai PWA.
 
-**Stack:** Next.js 16 (App Router, Cache Components) + TypeScript + Tailwind + shadcn/ui · Neon Postgres + Drizzle · Vercel Blob (privat) · Groq (Whisper large-v3 + gpt-oss-120b) · ffmpeg.wasm di browser.
+**Stack:** Next.js 16 + TypeScript + Tailwind · Neon Postgres + Drizzle · Vercel Blob (privat, sementara) · Groq (Whisper + gpt-oss / Qwen) · ffmpeg.wasm di browser · Vercel.
 
-## Alur
+📖 **Dokumentasi lengkap:** [docs/DOKUMENTASI.md](docs/DOKUMENTASI.md) — fitur, arsitektur, alur pemrosesan, model AI & kuota, database, keamanan, PWA, pemecahan masalah.
 
-1. **Browser** mengubah audio (unggahan atau rekaman per 10 menit) menjadi Opus 16 kHz mono 32 kbps dengan ffmpeg.wasm, mendeteksi jeda hening, dan memotong per ≤30 menit di jeda hening.
-2. Potongan diunggah langsung ke **Vercel Blob** (privat) lalu dicatat di database.
-3. Halaman rapat memanggil `POST /api/meetings/:id/step` berulang; tiap panggilan mentranskrip **satu** potongan dengan Whisper (Groq), menandai segmen *kurang jelas* / *tidak terdengar*, lalu menyimpan hasilnya. Progres ada di database → bisa dilanjutkan dari perangkat mana pun.
-4. Setelah semua potongan selesai, audio dihapus dari Blob.
+## Mulai cepat
 
-## Setup
+```bash
+npm install                  # juga menyalin ffmpeg.wasm ke public/ffmpeg
+cp .env.example .env.local   # isi DATABASE_URL, BLOB_READ_WRITE_TOKEN, GROQ_API_KEY, APP_PASSWORD, SESSION_SECRET
+npm run db:migrate
+npm run dev                  # http://localhost:3000
+```
 
-1. `npm install` (otomatis menyalin ffmpeg.wasm ke `public/ffmpeg`).
-2. Salin `.env.example` → `.env.local`, isi:
-   - `DATABASE_URL` — Neon Postgres
-   - `BLOB_READ_WRITE_TOKEN` — Vercel Blob store
-   - `GROQ_API_KEY`
-   - `APP_PASSWORD`, `SESSION_SECRET` (≥32 karakter acak)
-3. Terapkan skema: `npm run db:migrate`
-4. `npm run dev` → http://localhost:3000
-
-### Deploy ke Vercel
-
-1. Import repo GitHub di Vercel.
-2. **Storage** → tambahkan **Neon** dan **Blob** ke proyek (env `DATABASE_URL` & `BLOB_READ_WRITE_TOKEN` terisi otomatis).
-3. Tambahkan env `GROQ_API_KEY`, `APP_PASSWORD`, `SESSION_SECRET`.
-4. Jalankan migrasi sekali dari lokal dengan `DATABASE_URL` produksi: `npm run db:migrate`.
+Deploy: push ke `main` → Vercel build otomatis. Langkah setup Vercel ada di [dokumentasi §12](docs/DOKUMENTASI.md#12-setup-lokal--deploy).
 
 ## Script
 
 | Perintah | Fungsi |
 |---|---|
-| `npm run dev` | Server development |
-| `npm run build` | Build produksi |
-| `npm run typecheck` | Generate tipe rute + cek TypeScript |
-| `npm test` | Unit test logika (pemotongan audio, penanda transkrip) |
-| `npm run db:generate` | Buat migrasi dari `src/db/schema.ts` |
-| `npm run db:migrate` | Terapkan migrasi ke database |
-| `npm run db:studio` | Lihat isi database |
+| `npm run dev` / `build` | Development / build produksi |
+| `npm run typecheck` · `lint` · `test` | Cek tipe · ESLint · unit test |
+| `npm run db:generate` / `db:migrate` / `db:studio` | Migrasi & lihat database |
+| `node scripts/check-groq.mjs` | Uji model Groq & sisa kuota |
+| `node scripts/make-icons.mjs` | Buat ulang ikon dari logo |

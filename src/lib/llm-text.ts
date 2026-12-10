@@ -1,4 +1,5 @@
 // Logika murni untuk menyiapkan teks ke LLM (tanpa I/O, mudah diuji).
+import { textCost } from "./text-cost.ts";
 import { fmtTime } from "./transcript.ts";
 
 export type SegLike = {
@@ -9,15 +10,9 @@ export type SegLike = {
   speakerLabel: string | null;
 };
 
+export { textCost };
+
 /** Kelompokkan baris menjadi batch ≤ maxChars (menjaga input LLM di bawah batas token/menit Groq). */
-const CJK = /[\u3000-\u9fff\uac00-\ud7af\uff00-\uffef]/g;
-
-/** "Bobot" teks ≈ jumlah karakter, tapi aksara CJK dihitung 3× karena jauh lebih padat token
- *  (dan hasil terjemahannya ke Indonesia jauh lebih panjang). */
-export function textCost(s: string) {
-  return s.length + 2 * (s.match(CJK)?.length ?? 0);
-}
-
 export function batchLines(lines: string[], maxChars: number): string[][] {
   const batches: string[][] = [];
   let cur: string[] = [];
@@ -37,7 +32,7 @@ export function batchLines(lines: string[], maxChars: number): string[][] {
 }
 
 /** Nama tampilan pembicara: nama dari daftar peserta, atau label "P1" bila belum diketahui. */
-export function speakerName(label: string | null, names: Record<string, string>) {
+function speakerName(label: string | null, names: Record<string, string>) {
   if (!label) return null;
   return names[label] || label;
 }

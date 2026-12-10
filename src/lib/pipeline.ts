@@ -20,7 +20,7 @@ import {
 } from "@/db/schema";
 import { RateLimited, isBackupModel, transcribeAudio } from "./groq";
 import {
-  BATCH_CHARS,
+  batchBudget,
   finalMinutes,
   labelSpeakers,
   minutesNotes,
@@ -150,10 +150,19 @@ async function transcribeNext(meeting: Meeting, chunks: { idx: number; rawText: 
     UPDATE audio_chunk SET status = 'transcribing', claimed_at = now(), attempts = attempts + 1
     WHERE id = (
       SELECT id FROM audio_chunk WHERE meeting_id = ${meeting.id} AND status <> 'done' ORDER BY idx LIMIT 1
-    ) AND (status IN ('uploaded', 'error') OR claimed_at < now() - interval '5 minutes')
+    ) AND (status IN ('uploaded', 'error') OR claimed_at IS NULL OR claimed_at < now() - interval '6 minutes')
     RETURNING id, idx, blob_url, start_sec, speech_regions, attempts`);
   const chunk = rows[0];
   if (!chunk) return { state: "busy" };
+
+  // Percobaan sebelumnya mati tanpa sempat mencatat gagal (mis. fungsi kena batas waktu) → hentikan.
+  if (chunk.attempts > MAX_ATTEMPTS) {
+    const error = `Potongan ${chunk.idx + 1} gagal ditranskrip berulang kali (waktu habis)`;
+    await db.update(audioChunks).set({ status: "error", error }).where(eq(audioChunks.id, chunk.id));
+    await setStep(meeting.id, "transcribe", "error", error);
+    await db.update(meetings).set({ status: "error", error }).where(eq(meetings.id, meeting.id));
+    return { state: "error", error };
+  }
 
   await setStep(meeting.id, "transcribe", "running", `Potongan ${chunk.idx + 1}/${total}`);
   try {
@@ -292,7 +301,7 @@ const HANDLERS: Record<LlmStep, (c: Ctx, s: StepState | null) => Promise<Outcome
   async speakers(c, s) {
     const batches = batchLines(
       c.segs.filter((x) => x.flag !== "inaudible").map((x) => `${x.id}|${x.text}`),
-      BATCH_CHARS.speakers,
+      batchBudget("speakers", c.llm),
     );
     const n = batches.length;
     const i = s?.i ?? 0;
@@ -326,7 +335,7 @@ const HANDLERS: Record<LlmStep, (c: Ctx, s: StepState | null) => Promise<Outcome
   },
 
   async tidy(c, s) {
-    const batches = batchLines(transcriptLines(c.segs, c.names), BATCH_CHARS.tidy);
+    const batches = batchLines(transcriptLines(c.segs, c.names), batchBudget("tidy", c.llm));
     const n = batches.length;
     const i = s?.i ?? 0;
     const parts = [...(s?.parts ?? [])];
@@ -344,7 +353,7 @@ const HANDLERS: Record<LlmStep, (c: Ctx, s: StepState | null) => Promise<Outcome
   async minutes(c, s) {
     const lang = c.meeting.options.minutesLang || "Indonesia";
     const source = c.tidy ? paragraphs(c.tidy) : transcriptLines(c.segs, c.names);
-    const batches = batchLines(source, BATCH_CHARS.minutes);
+    const batches = batchLines(source, batchBudget("minutes", c.llm));
     const n = batches.length;
     const i = s?.i ?? 0;
     const parts = [...(s?.parts ?? [])];
@@ -367,7 +376,7 @@ const HANDLERS: Record<LlmStep, (c: Ctx, s: StepState | null) => Promise<Outcome
     const lang = c.meeting.options.translateTo;
     if (!lang) return { state: { i: 0, n: 0 }, finished: true, detail: "Tidak dipilih" };
     const source = c.tidy ? paragraphs(c.tidy) : transcriptLines(c.segs, c.names);
-    const batches = batchLines(source, BATCH_CHARS.translate);
+    const batches = batchLines(source, batchBudget("translate", c.llm));
     const n = batches.length;
     const i = s?.i ?? 0;
     const parts = [...(s?.parts ?? [])];
@@ -384,7 +393,8 @@ const HANDLERS: Record<LlmStep, (c: Ctx, s: StepState | null) => Promise<Outcome
 };
 
 async function saveDocument(meetingId: string, kind: "tidy" | "translation", lang: string | null, content: string) {
-  content = toTaiwan(content);
+  // Hanya teks rapi (bahasa asli) atau terjemahan ke Mandarin; kanji Jepang dll. jangan diubah.
+  if (kind === "tidy" || /中文|mandarin/i.test(lang ?? "")) content = toTaiwan(content);
   await db
     .insert(documents)
     .values({ meetingId, kind, lang, content })
@@ -455,19 +465,37 @@ async function runLlm(meeting: Meeting): Promise<StepResult | null> {
   if (!next) return null;
   const step = next.step as LlmStep;
 
-  // Klaim atomik: hanya satu tab yang mengerjakan bagian ini; klaim > 4 menit dianggap basi.
-  const { rows } = await db.execute<{ state: StepState | null }>(sql`
+  // Klaim atomik: hanya satu tab yang mengerjakan bagian ini. Klaim dianggap basi setelah
+  // 6 menit (> batas durasi fungsi 5 menit). Bila klaim lama belum dilepas, percobaan
+  // sebelumnya mati di tengah jalan (mis. waktu habis) → hitung sebagai satu kegagalan.
+  const { rows } = await db.execute<{ state: StepState | null; token: string }>(sql`
     UPDATE processing_step
-    SET claimed_at = now(), status = 'running', started_at = coalesce(started_at, now())
+    SET claimed_at = now(), status = 'running', started_at = coalesce(started_at, now()),
+        state = CASE WHEN claimed_at IS NOT NULL
+          THEN jsonb_set(coalesce(state, '{"i":0,"n":0}'::jsonb), '{attempts}', to_jsonb(coalesce((state->>'attempts')::int, 0) + 1))
+          ELSE state END
     WHERE meeting_id = ${meeting.id} AND step = ${step} AND status IN ('pending', 'running')
-      AND (claimed_at IS NULL OR claimed_at < now() - interval '4 minutes')
-    RETURNING state`);
+      AND (claimed_at IS NULL OR claimed_at < now() - interval '6 minutes')
+    RETURNING state, claimed_at::text AS token`);
   if (!rows.length) return { state: "busy" };
   const prev = rows[0].state;
-  const where = and(eq(processingSteps.meetingId, meeting.id), eq(processingSteps.step, step));
+  // Semua tulisan berikutnya hanya berlaku bila klaim ini masih milik kita (tab lain bisa
+  // mengambil alih klaim basi; jangan timpa progresnya dengan state lama).
+  const where = and(
+    eq(processingSteps.meetingId, meeting.id),
+    eq(processingSteps.step, step),
+    sql`${processingSteps.claimedAt}::text = ${rows[0].token}`,
+  );
 
   if (!process.env.GROQ_API_KEY) {
     await db.update(processingSteps).set({ status: "error", detail: "GROQ_API_KEY belum diisi", claimedAt: null }).where(where);
+    return { state: "working" };
+  }
+  if ((prev?.attempts ?? 0) >= MAX_ATTEMPTS) {
+    await db
+      .update(processingSteps)
+      .set({ status: "error", detail: "Gagal berulang kali (waktu habis)", claimedAt: null, finishedAt: new Date() })
+      .where(where);
     return { state: "working" };
   }
 

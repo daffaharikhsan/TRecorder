@@ -20,7 +20,7 @@ export async function GET(req: Request, ctx: RouteContext<"/api/meetings/[id]/ex
   }
   const { id } = await ctx.params;
   const format = new URL(req.url).searchParams.get("format") ?? "docx";
-  if (!(format in TYPES) || !/^[0-9a-f-]{36}$/.test(id)) return NextResponse.json({ error: "Format tidak dikenal" }, { status: 400 });
+  if (!Object.hasOwn(TYPES, format) || !/^[0-9a-f-]{36}$/.test(id)) return NextResponse.json({ error: "Format tidak dikenal" }, { status: 400 });
   const d = await getMeetingDetail(id);
   if (!d) return NextResponse.json({ error: "Rapat tidak ditemukan" }, { status: 404 });
 

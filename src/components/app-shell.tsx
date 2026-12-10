@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { createContext, useContext, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 import { Menu, Plus, X } from "lucide-react";
 import { Brand } from "@/components/nd";
 
@@ -23,6 +23,12 @@ function NewButton({ onClick }: { onClick?: () => void }) {
 
 export function AppShell({ list, children }: { list: React.ReactNode; children: React.ReactNode }) {
   const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open]);
   return (
     <DrawerContext.Provider value={() => setOpen(false)}>
     <div className="dot-grid min-h-dvh">
@@ -38,6 +44,9 @@ export function AppShell({ list, children }: { list: React.ReactNode; children: 
       {open && (
         <div className="fixed inset-0 z-30 flex bg-background/60 backdrop-blur-sm lg:hidden" onClick={() => setOpen(false)}>
           <aside
+            role="dialog"
+            aria-modal
+            aria-label="Riwayat rapat"
             className="ml-auto flex h-full w-[85%] max-w-sm flex-col gap-4 border-l bg-background p-4"
             onClick={(e) => e.stopPropagation()}
           >

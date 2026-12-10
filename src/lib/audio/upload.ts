@@ -18,6 +18,8 @@ export async function uploadChunk(
         handleUploadUrl: "/api/blob",
         contentType: "audio/ogg",
         onUploadProgress: (e) => onProgress?.(e.percentage / 100),
+        // Koneksi menggantung jangan sampai membuat tombol Stop menunggu selamanya.
+        abortSignal: AbortSignal.timeout(5 * 60_000),
       });
       await registerChunk({
         meetingId,

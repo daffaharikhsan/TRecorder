@@ -1,18 +1,24 @@
 import "server-only";
 import type { Speaker } from "@/db/schema";
 import { chatJson, chatText } from "./groq";
-import { notesWordBudget } from "./llm-text";
+import { notesWordBudget, textCost } from "./llm-text";
 
 /** Batas karakter input per panggilan (±4 karakter/token; batas Groq gratis 8K token/menit termasuk output). */
-export const BATCH_CHARS = { speakers: 5000, tidy: 6000, minutes: 7000, translate: 5000 } as const;
+const BATCH_CHARS = { speakers: 5000, tidy: 6000, minutes: 7000, translate: 5000 } as const;
+
+/** Ruang untuk teks transkrip per panggilan, dikurangi ukuran konteks & daftar istilah yang ikut dikirim. */
+export function batchBudget(step: keyof typeof BATCH_CHARS, ctx: MeetingContext) {
+  return Math.max(1500, BATCH_CHARS[step] - textCost(contextBlock(ctx)));
+}
 
 export type MeetingContext = { context: string | null; glossary: string | null; glossaryGlobal: string[] };
 
+// Dibatasi agar satu permintaan (input + output) tetap di bawah batas 8K token/menit tier gratis.
 const contextBlock = (c: MeetingContext) =>
   [
-    c.context && `Konteks rapat dari pengguna (agenda/peserta):\n${c.context}`,
+    c.context && `Konteks rapat dari pengguna (agenda/peserta):\n${c.context.slice(0, 2500)}`,
     (c.glossary || c.glossaryGlobal.length) &&
-      `Ejaan istilah/nama yang benar: ${[c.glossary, ...c.glossaryGlobal].filter(Boolean).join(", ")}`,
+      `Ejaan istilah/nama yang benar: ${[c.glossary, ...c.glossaryGlobal].filter(Boolean).join(", ").slice(0, 1000)}`,
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -61,7 +67,7 @@ export async function labelSpeakers(
   roster: Speaker[],
   part: { i: number; n: number },
 ) {
-  const { value: res, model } = await chatJson<{ roster: { label: string; name: string; role: string; notes: string }[]; lines: { id: number; speaker: string }[] }>(
+  const { value: raw, model } = await chatJson<unknown>(
     {
       system: `Anda menganalisis transkrip rapat kerja hasil speech-to-text yang TIDAK memiliki informasi pembicara.
 Perkirakan siapa yang berbicara di setiap baris dari pola percakapan: tanya-jawab, sapaan nama ("silakan Pak Budi"), perkenalan peran, gaya memimpin rapat, dan kelanjutan kalimat.
@@ -84,9 +90,14 @@ ${lines.join("\n")}`,
     "speaker_labels",
     SPEAKER_SCHEMA,
   );
+  const res = obj(raw);
   return {
-    roster: res.roster.map((r) => ({ label: r.label, name: r.name || null, role: r.role || null, notes: r.notes || null })),
-    lines: res.lines,
+    roster: arr(res.roster)
+      .map(obj)
+      .map((r) => ({ label: txt(r.label), name: txt(r.name) || null, role: txt(r.role) || null, notes: txt(r.notes) || null })),
+    lines: arr(res.lines)
+      .map(obj)
+      .map((l) => ({ id: Number(l.id), speaker: txt(l.speaker) })),
     model,
   };
 }
@@ -179,8 +190,31 @@ ${lines.join("\n")}`,
   });
 }
 
-export function finalMinutes(ctx: MeetingContext, lang: string, material: string, roster: Speaker[], fromNotes: boolean) {
-  return chatJson<Minutes>(
+/* ---- Validasi bentuk JSON (model cadangan tidak dijamin mengikuti skema) ---- */
+const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+const txt = (v: unknown) => (typeof v === "string" ? v : v == null ? "" : String(v));
+const obj = (v: unknown) => (v && typeof v === "object" ? (v as Record<string, unknown>) : {});
+
+function normalizeMinutes(raw: unknown): Minutes {
+  const m = obj(raw);
+  const ringkasan = txt(m.ringkasan).trim();
+  if (!ringkasan) throw new Error("Notulen dari model tidak lengkap");
+  return {
+    judul: txt(m.judul),
+    ringkasan,
+    peserta: arr(m.peserta).map(obj).map((p) => ({ label: txt(p.label), nama: txt(p.nama), peran: txt(p.peran) })),
+    topik: arr(m.topik).map(obj).map((t) => ({ judul: txt(t.judul), poin: arr(t.poin).map(txt).filter(Boolean) })).filter((t) => t.judul),
+    keputusan: arr(m.keputusan).map(obj).map((d) => ({ teks: txt(d.teks), perlu_konfirmasi: d.perlu_konfirmasi === true })).filter((d) => d.teks),
+    action_items: arr(m.action_items)
+      .map(obj)
+      .map((a) => ({ tugas: txt(a.tugas), pic: txt(a.pic), tenggat: txt(a.tenggat), perlu_konfirmasi: a.perlu_konfirmasi === true }))
+      .filter((a) => a.tugas),
+    pertanyaan_terbuka: arr(m.pertanyaan_terbuka).map(txt).filter(Boolean),
+  };
+}
+
+export async function finalMinutes(ctx: MeetingContext, lang: string, material: string, roster: Speaker[], fromNotes: boolean) {
+  const out = await chatJson<unknown>(
     {
       system: `Susun notulen rapat kerja yang akurat dalam bahasa ${lang}.
 
@@ -206,6 +240,7 @@ ${material}`,
     "minutes",
     MINUTES_SCHEMA,
   );
+  return { value: normalizeMinutes(out.value), model: out.model };
 }
 
 /* ================= Terjemahan ================= */

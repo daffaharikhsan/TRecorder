@@ -18,5 +18,7 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("fetch", (event) => {
   if (event.request.mode !== "navigate") return; // selain navigasi: biarkan browser menangani
-  event.respondWith(fetch(event.request).catch(() => caches.match(OFFLINE)));
+  event.respondWith(
+    fetch(event.request).catch(async () => (await caches.match(OFFLINE)) ?? new Response("Offline", { status: 503 })),
+  );
 });

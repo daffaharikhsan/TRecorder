@@ -19,8 +19,18 @@ export async function login(_prev: string | null, form: FormData): Promise<strin
     path: "/",
     maxAge: SESSION_DAYS * 86_400,
   });
-  const next = String(form.get("next") ?? "/");
-  redirect(next.startsWith("/") && !next.startsWith("//") ? next : "/");
+  redirect(safeNext(String(form.get("next") ?? "/")));
+}
+
+/** Hanya izinkan path di situs ini ("/\evil.com" dibaca browser sebagai "//evil.com"). */
+function safeNext(next: string) {
+  try {
+    const base = "http://x.local";
+    const url = new URL(next, base);
+    return url.origin === base && next.startsWith("/") ? url.pathname + url.search : "/";
+  } catch {
+    return "/";
+  }
 }
 
 export async function logout() {

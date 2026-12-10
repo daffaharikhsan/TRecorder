@@ -3,7 +3,10 @@ import type { FFmpeg } from "@ffmpeg/ffmpeg";
 import { clipRanges, parseLastTime, parseSilences, planChunks, speechRegions, type Range } from "./plan";
 
 export type AudioChunk = { blob: Blob; startSec: number; durationSec: number; speech: Range[] };
-export type ProcessedAudio = { durationSec: number; outBytes: number; chunks: AudioChunk[] };
+type ProcessedAudio = { durationSec: number; outBytes: number; chunks: AudioChunk[] };
+
+/** Kesalahan isi audio (bukan ffmpeg rusak) — instance ffmpeg tetap bisa dipakai. */
+class AudioError extends Error {}
 
 let loading: Promise<FFmpeg> | null = null;
 function getFFmpeg() {
@@ -21,9 +24,6 @@ function getFFmpeg() {
   });
   return loading;
 }
-
-/** Muat ffmpeg lebih awal (mis. saat halaman dibuka) supaya proses pertama tidak menunggu. */
-export const preloadFFmpeg = () => getFFmpeg().catch(() => undefined);
 
 // ffmpeg.wasm hanya bisa menjalankan satu perintah sekaligus.
 let queue: Promise<unknown> = Promise.resolve();
@@ -47,7 +47,10 @@ export function processAudio(file: File, onProgress?: (ratio: number) => void): 
     const out = `out${id}.ogg`;
     let log = "";
     const onLog = ({ message }: { message: string }) => (log += message + "\n");
-    const onProg = ({ progress }: { progress: number }) => onProgress?.(Math.min(1, Math.max(0, progress)));
+    const onProg = ({ progress }: { progress: number }) => {
+      // Durasi input kadang tak diketahui (webm dari MediaRecorder) → progress bisa NaN.
+      if (Number.isFinite(progress)) onProgress?.(Math.min(1, Math.max(0, progress)));
+    };
     ff.on("log", onLog);
     ff.on("progress", onProg);
     const created: string[] = [];
@@ -61,14 +64,16 @@ export function processAudio(file: File, onProgress?: (ratio: number) => void): 
         "-c:a", "libopus", "-b:a", "32k", "-application", "voip", out,
       ]);
       created.push(out);
-      if (code !== 0) throw new Error(`Konversi audio gagal: ${log.split("\n").filter(Boolean).slice(-3).join(" ")}`);
+      if (code !== 0) throw new AudioError(`Konversi audio gagal: ${log.split("\n").filter(Boolean).slice(-3).join(" ")}`);
 
       const durationSec = parseLastTime(log);
-      if (!durationSec) throw new Error("Durasi audio tidak terbaca");
+      if (!durationSec) throw new AudioError("Durasi audio tidak terbaca");
       const silences = parseSilences(log);
       const speech = speechRegions(silences, durationSec);
       const plan = planChunks(durationSec, silences);
 
+      // Progres hanya untuk konversi; pemotongan berikutnya akan mengulang hitungan dari 0.
+      ff.off("progress", onProg);
       const chunks: AudioChunk[] = [];
       let outBytes = 0;
       for (const [i, [s, e]] of plan.entries()) {
@@ -89,6 +94,15 @@ export function processAudio(file: File, onProgress?: (ratio: number) => void): 
       }
       onProgress?.(1);
       return { durationSec, outBytes, chunks };
+    } catch (e) {
+      // wasm bisa mati (mis. kehabisan memori di HP); buang instance agar percobaan berikutnya memuat ulang.
+      if (!(e instanceof AudioError)) {
+        try {
+          ff.terminate();
+        } catch {}
+        loading = null;
+      }
+      throw e;
     } finally {
       ff.off("log", onLog);
       ff.off("progress", onProg);

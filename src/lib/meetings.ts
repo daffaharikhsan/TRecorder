@@ -14,6 +14,8 @@ import {
   topics,
 } from "@/db/schema";
 
+const labelNo = (l: string | null) => (l && /^P\d+$/.test(l) ? Number(l.slice(1)) : 999);
+
 export async function listMeetings() {
   return db
     .select({
@@ -27,7 +29,6 @@ export async function listMeetings() {
     .orderBy(desc(meetings.createdAt))
     .limit(300);
 }
-export type MeetingListItem = Awaited<ReturnType<typeof listMeetings>>[number];
 
 export async function getMeetingDetail(id: string) {
   const meeting = await db.query.meetings.findFirst({ where: eq(meetings.id, id) });
@@ -84,8 +85,7 @@ export async function getMeetingDetail(id: string) {
     db
       .select({ speakerLabel: participants.speakerLabel, name: participants.name, role: participants.role })
       .from(participants)
-      .where(eq(participants.meetingId, id))
-      .orderBy(asc(participants.speakerLabel)),
+      .where(eq(participants.meetingId, id)),
   ]);
 
   const minutesData = mins[0]
@@ -106,7 +106,7 @@ export async function getMeetingDetail(id: string) {
     minutes: minutesData,
     tidy: docs.find((d) => d.kind === "tidy")?.content ?? null,
     translation: docs.find((d) => d.kind === "translation") ?? null,
-    participants: people,
+    // Urut numerik (P2 sebelum P10); tanpa label di akhir.
+    participants: people.sort((a, b) => labelNo(a.speakerLabel) - labelNo(b.speakerLabel)),
   };
 }
-export type MeetingDetail = NonNullable<Awaited<ReturnType<typeof getMeetingDetail>>>;

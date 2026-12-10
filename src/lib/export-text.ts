@@ -34,10 +34,10 @@ export function namesOf(people: ExportData["participants"]) {
   return names;
 }
 
-export function segmentLine(s: ExportSegment, names: Record<string, string>, long = true) {
+function segmentLine(s: ExportSegment, names: Record<string, string>) {
   const who = s.speakerLabel ? `${names[s.speakerLabel] ?? s.speakerLabel}: ` : "";
-  if (s.flag === "inaudible") return `[${fmtTime(s.startSec, long)}] [tidak terdengar]`;
-  return `[${fmtTime(s.startSec, long)}] ${who}${s.text.trim()}${s.flag === "unclear" ? " [kurang jelas]" : ""}`;
+  if (s.flag === "inaudible") return `[${fmtTime(s.startSec)}] [tidak terdengar]`;
+  return `[${fmtTime(s.startSec)}] ${who}${s.text.trim()}${s.flag === "unclear" ? " [kurang jelas]" : ""}`;
 }
 
 export function transcriptText(d: Pick<ExportData, "segments" | "participants">) {

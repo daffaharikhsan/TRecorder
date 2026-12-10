@@ -66,7 +66,9 @@ function useProcessing(id: string, active: boolean) {
         try {
           const res = await fetch(`/api/meetings/${id}/step`, { method: "POST" });
           if (res.status === 401) return router.push("/login");
-          r = await res.json();
+          const body = await res.json().catch(() => null);
+          // Respons tak dikenal (mis. halaman error dari infrastruktur) → jeda lalu coba lagi, jangan berputar cepat.
+          r = res.ok && body?.state ? body : { state: "retry", error: body?.error };
         } catch {
           r = { state: "retry", error: "Koneksi terputus, mencoba lagi…" };
         }
@@ -112,7 +114,7 @@ export function MeetingView({ data }: { data: MeetingViewData }) {
   const total = data.chunks.length;
   const rawText = data.rawText ?? data.chunks.map((c) => c.rawText?.trim()).filter(Boolean).join(" ");
   const meta = [
-    new Intl.DateTimeFormat("id-ID", { dateStyle: "medium", timeStyle: "short" }).format(new Date(data.createdAt)),
+    new Intl.DateTimeFormat("id-ID", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Jakarta" }).format(new Date(data.createdAt)),
     data.durationSec ? `Durasi ${fmtTime(data.durationSec)}` : null,
     data.whisperModel.replace("whisper-", "Whisper "),
   ]
@@ -246,9 +248,18 @@ function EditableTitle({ title, onSave }: { title: string; onSave: (t: string) =
       <h1
         className="mt-2 cursor-text text-3xl font-semibold tracking-tight break-words"
         title="Klik untuk ganti judul"
+        role="button"
+        tabIndex={0}
         onClick={() => {
           setValue(title);
           setEditing(true);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            setValue(title);
+            setEditing(true);
+          }
         }}
       >
         {title}
@@ -498,6 +509,7 @@ function MinutesTab({
                   <button
                     role="checkbox"
                     aria-checked={a.done}
+                    aria-label={a.task}
                     onClick={() => onToggle(a.id, !a.done)}
                     className={cn(
                       "mt-0.5 grid size-5 shrink-0 place-items-center rounded-md border",
