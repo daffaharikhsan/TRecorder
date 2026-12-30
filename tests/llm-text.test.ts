@@ -1,6 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { batchLines, notesWordBudget, paragraphs, safeBrief, textCost, transcriptLines } from "../src/lib/llm-text.ts";
+import { batchLines } from "../src/features/processing/text/batch-lines.ts";
+import { notesWordBudget } from "../src/features/processing/text/notes-word-budget.ts";
+import { paragraphs } from "../src/features/processing/text/paragraphs.ts";
+import { safeBrief } from "../src/features/processing/text/safe-brief.ts";
+import { textCost } from "../src/features/processing/text/text-cost.ts";
+import { transcriptLines } from "../src/features/processing/text/transcript-lines.ts";
 
 test("batchLines menjaga batas karakter tanpa memecah baris", () => {
   const b = batchLines(["aaaa", "bbbb", "cccc", "dd"], 10);

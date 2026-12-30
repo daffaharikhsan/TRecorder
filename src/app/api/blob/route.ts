@@ -1,6 +1,6 @@
 import { handleUpload, type HandleUploadBody } from "@vercel/blob/client";
 import { NextResponse } from "next/server";
-import { requireSession } from "@/lib/session";
+import { requireSession } from "@/features/auth/server/require-session";
 
 /** Memberi token unggah langsung browser → Vercel Blob (melewati batas body 4,5 MB). */
 export async function POST(request: Request) {

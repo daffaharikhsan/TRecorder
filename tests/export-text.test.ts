@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fileBase, minutesMarkdown, toSrt, transcriptText } from "../src/lib/export-text.ts";
+import { fileBase } from "../src/features/exports/lib/file-base.ts";
+import { minutesMarkdown } from "../src/features/exports/lib/minutes-markdown.ts";
+import { toSrt } from "../src/features/exports/lib/to-srt.ts";
+import { transcriptText } from "../src/features/exports/lib/transcript-text.ts";
 
 const segs = [
   { startSec: 1.2, endSec: 3.5, text: " Halo semua ", flag: "ok" as const, speakerLabel: "P1" },

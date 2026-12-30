@@ -12,6 +12,8 @@
     "db:studio": "drizzle-kit studio",
     "typecheck": "next typegen && tsc --noEmit",
     "test": "node --test \"tests/*.test.ts\"",
+    "scan": "node scripts/scan-security.mjs",
+    "check": "npm run typecheck && npm run lint && npm test && npm run scan",
     "postinstall": "node scripts/copy-ffmpeg.mjs",
     "predev": "node scripts/copy-ffmpeg.mjs",
     "prebuild": "node scripts/copy-ffmpeg.mjs"

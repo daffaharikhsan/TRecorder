@@ -82,14 +82,14 @@ Browser (laptop / iPhone PWA)
 | Lapisan | Teknologi |
 |---|---|
 | Framework | Next.js 16 (App Router, Cache Components, `proxy.ts`), React 19, TypeScript |
-| UI | Tailwind CSS 4, komponen sendiri bergaya dot-matrix (`src/components/nd.tsx`), ikon lucide, notifikasi sonner |
+| UI | Tailwind CSS 4, komponen sendiri bergaya dot-matrix (`src/shared/ui/`), ikon lucide, notifikasi sonner |
 | Database | Neon Postgres (Singapura) + Drizzle ORM (driver `neon-http`) |
 | Penyimpanan audio | Vercel Blob privat — **dihapus begitu transkripsi selesai** |
 | AI | Groq: Whisper large-v3 / large-v3-turbo; LLM gpt-oss-120b, gpt-oss-20b, qwen3.8-27b |
 | Audio di browser | ffmpeg.wasm (dimuat dari `/ffmpeg`, disalin saat `npm install`) |
 | Hosting | Vercel Hobby, fungsi di `sin1` (`vercel.json`) |
 
-**Bagaimana proses berjalan tanpa browser?** Fungsi Vercel dibatasi 300 detik dan body request 4,5 MB. Jadi audio diunggah langsung ke Blob, lalu satu **Vercel Workflow** per rapat (`src/workflows/process-meeting.ts`) memanggil `runStep` berulang; tiap panggilan hanya mengerjakan **satu unit kecil** (satu potongan audio atau satu bagian teks). Saat kuota Groq habis, workflow tidur tanpa memakai fungsi, lalu lanjut sendiri. Progres disimpan di database. Token `meeting:{id}` menjamin hanya satu workflow per rapat. Jatah Vercel Hobby (50.000 event/bulan) jauh di atas kebutuhan: ±3 event per unit kerja, +2 tiap kali menunggu.
+**Bagaimana proses berjalan tanpa browser?** Fungsi Vercel dibatasi 300 detik dan body request 4,5 MB. Jadi audio diunggah langsung ke Blob, lalu satu **Vercel Workflow** per rapat (`src/features/processing/workflow/process-meeting.ts`) memanggil `runStep` berulang; tiap panggilan hanya mengerjakan **satu unit kecil** (satu potongan audio atau satu bagian teks). Saat kuota Groq habis, workflow tidur tanpa memakai fungsi, lalu lanjut sendiri. Progres disimpan di database. Token `meeting:{id}` menjamin hanya satu workflow per rapat. Jatah Vercel Hobby (50.000 event/bulan) jauh di atas kebutuhan: ±3 event per unit kerja, +2 tiap kali menunggu.
 
 ---
 
@@ -149,7 +149,7 @@ Aturan saat kena batas (HTTP 429):
 - Batas **per menit** → tunggu (jam lanjut tampil di layar), tetap pakai model terbaik.
 - Batas **per hari** → langsung pindah ke model cadangan. Hasilnya diberi label "model cadangan" dan peringatan "bisa diproses ulang besok".
 
-Tier gratis Groq ±200 ribu token/hari per model dan 8 ribu token/menit. Teks dikirim per batch kecil (`BATCH_CHARS` di `src/lib/llm.ts`); aksara Mandarin dihitung 3× lebih berat karena lebih padat token. Perkiraan kapasitas dengan pilihan default: **±5 jam rapat per hari**.
+Tier gratis Groq ±200 ribu token/hari per model dan 8 ribu token/menit. Teks dikirim per batch kecil (`BATCH_CHARS` di `src/features/processing/prompts/batch-budget.ts`); aksara Mandarin dihitung 3× lebih berat karena lebih padat token. Perkiraan kapasitas dengan pilihan default: **±5 jam rapat per hari**.
 
 Cek model & kuota: `node scripts/check-groq.mjs` (butuh `GROQ_API_KEY` di `.env.local`). Kuota harian per model: console.groq.com/settings/limits.
 
@@ -204,37 +204,43 @@ person, glossary_term            (disiapkan untuk Fase 4: koreksi peserta & isti
 
 ## 9. Struktur kode
 
+Aturan: folder dibagi per **fitur**, satu berkas satu tanggung jawab (**SRP**), fungsi dipecah kecil (**Extract Function**) dan kasus gagal keluar lebih dulu (**Guard Clauses**).
+
 ```
 src/
-├─ app/
-│  ├─ (app)/            halaman setelah login: layout (sidebar), rapat baru, /m/[id], actions.ts (server actions)
-│  ├─ api/blob/         token upload langsung ke Blob (cek sesi + pola path)
-│  ├─ api/meetings/[id]/process/  pastikan workflow rapat berjalan
-│  ├─ api/meetings/[id]/export/   unduh docx/md/txt/srt
-│  ├─ login/            halaman & action login/logout
-│  ├─ manifest.ts, icon.svg, apple-icon.png   PWA & ikon
-│  └─ layout.tsx, globals.css
-├─ components/          new-meeting, meeting-view, meeting-list, app-shell, nd (komponen dasar), glyph-bars, sw-register
-├─ db/                  schema.ts, index.ts (koneksi lazy)
-├─ lib/
-│  ├─ audio/            process (ffmpeg), recorder (MediaRecorder), upload, plan (pemotongan — murni), recording-guard (konfirmasi pindah halaman)
-│  ├─ pipeline.ts       mesin langkah server
-│  ├─ start-processing.ts   memulai workflow (satu per rapat)
-│  ├─ groq.ts           klien Groq, rantai model, penanganan kuota
-│  ├─ llm.ts            prompt & skema JSON tiap langkah AI
-│  ├─ llm-text.ts       penyusun teks untuk AI & pembagian batch — murni
-│  ├─ transcript.ts     penanda kualitas, prompt Whisper, format waktu — murni
-│  ├─ text-cost.ts      perkiraan bobot token (aksara CJK 3×) — murni
-│  ├─ export-text.ts    MD/TXT/SRT — murni; export-docx.ts — Word
-│  ├─ zh.ts             konversi Mandarin → Tradisional Taiwan
-│  ├─ meetings.ts       query data halaman
-│  ├─ auth.ts, session.ts   login & sesi
-│  └─ utils.ts
-├─ workflows/           process-meeting.ts (penggerak pipeline di server)
-└─ proxy.ts             wajib login untuk semua halaman & API (kecuali jalur internal Workflow, login, aset, berkas PWA)
+├─ app/                    rute saja (tipis): halaman, layout, API, manifest, ikon, globals.css
+├─ features/
+│  ├─ auth/                login satu password: actions, form, token sesi, requireSession
+│  ├─ new-meeting/         halaman rapat baru
+│  │  ├─ audio/            ffmpeg (konversi & potong), perekam, unggah; plan & ffmpeg-log — murni
+│  │  ├─ components/       recorder/, upload/, form/
+│  │  └─ hooks/            use-recording, use-file-upload, use-meeting-form, use-flow (tahap & progres)
+│  ├─ meetings/            riwayat & halaman rapat
+│  │  ├─ actions/          server actions, satu berkas per aksi
+│  │  ├─ server/           query data, pembersih isian, pemetaan data
+│  │  ├─ components/       list/, detail/ (progress/, results/, reprocess/)
+│  │  └─ hooks/            pemantau proses, form proses ulang
+│  ├─ processing/          mesin pemroses di server
+│  │  ├─ workflow/         process-meeting (penggerak), start-processing (satu per rapat)
+│  │  ├─ pipeline/         run-step: menentukan unit kerja berikutnya
+│  │  ├─ transcription/    klaim & transkripsi potongan, dua model Whisper, penanda mutu
+│  │  ├─ llm/              langkah pembicara, rapikan, notulen, terjemahan + penyimpanannya
+│  │  ├─ prompts/          prompt & skema JSON tiap langkah AI
+│  │  ├─ ai/               klien Groq, rantai model, penanganan kuota
+│  │  ├─ steps/            daftar, nama, dan status langkah
+│  │  └─ text/             pembagian batch, bobot token, ringkasan konteks, Mandarin Taiwan — murni
+│  └─ exports/             lib/ MD, TXT, SRT — murni; server/ Word & respons unduhan
+├─ shared/                 dipakai lintas fitur: ui/ (komponen dasar), layout/, hooks/, lib/
+├─ db/                     schema.ts, index.ts (koneksi lazy)
+└─ proxy.ts                wajib login untuk semua halaman & API (kecuali jalur internal Workflow, login, aset, berkas PWA)
+```
+
+Arah ketergantungan: `app` → `new-meeting` → `meetings` → `processing`, `exports`, `auth` → `shared`, `db`. Berkas murni yang diuji memakai impor relatif berakhiran `.ts` (syarat `node --test`).
+
+```
 public/  sw.js, offline.html, icons/, ffmpeg/ (disalin otomatis, tidak di-commit)
-scripts/ copy-ffmpeg.mjs, make-icons.mjs, check-groq.mjs
-tests/   unit test fungsi murni (node --test)
+scripts/ copy-ffmpeg.mjs, make-icons.mjs, check-groq.mjs, scan-security.mjs
+tests/   unit test, uji acak (fuzz.test.ts), dan uji keamanan (node --test)
 ```
 
 ---
@@ -246,7 +252,10 @@ tests/   unit test fungsi murni (node --test)
 - **Audio:** Blob privat, token upload hanya untuk path `meetings/{uuid}/{n}.ogg`, tipe `audio/ogg`, ≤30 MB; **dihapus setelah transkripsi**.
 - **Groq** tidak memakai data API untuk melatih model. Zero Data Retention bisa dinyalakan di Groq → Data Controls.
 - **Service worker** hanya menyimpan halaman offline; **data rapat tidak pernah di-cache di perangkat**.
-- Rahasia (`.env.local`) tidak di-commit.
+- Rahasia (`.env.local`) tidak di-commit; `npm run scan` memeriksanya.
+- **Header keamanan** (`next.config.ts`): tidak bisa dibingkai situs lain, alamat rapat tidak terkirim ke situs lain.
+- **Pesan galat** yang disimpan/ditampilkan tidak memuat isi rapat (`errMsg`). Galat query yang tidak tertangkap di server action masih dicatat lengkap oleh Next.js di log Vercel.
+- **Belum ada:** pembatas percobaan login per IP. Pakai password panjang, atau pasang aturan rate limit di Vercel Firewall untuk `/login`.
 
 ---
 
@@ -257,7 +266,7 @@ Pasang: buka di **Safari** → **Bagikan** → **Tambah ke Layar Utama**. Login 
 - Layar penuh, bilah status hitam, ikon logo dot-matrix "T".
 - Offline → halaman "Tidak ada koneksi".
 - Batasan iOS: rekaman berhenti bila layar terkunci/berpindah aplikasi (bagian yang sudah terunggah aman); rekam audio tab tidak tersedia.
-- Ubah logo: edit `LOGO` di `scripts/make-icons.mjs` & `src/components/nd.tsx`, lalu `node scripts/make-icons.mjs` (butuh Edge/Chrome).
+- Ubah logo: edit `LOGO` di `scripts/make-icons.mjs` & `src/shared/ui/logo-mark.tsx`, lalu `node scripts/make-icons.mjs` (butuh Edge/Chrome).
 
 ---
 
@@ -299,7 +308,9 @@ Setiap perubahan `src/db/schema.ts`: `npm run db:generate` → periksa SQL di `d
 | `npm run dev` / `build` / `start` | Development / build / jalankan produksi |
 | `npm run typecheck` | Generate tipe rute + cek TypeScript |
 | `npm run lint` | ESLint |
-| `npm test` | Unit test fungsi murni |
+| `npm test` | Unit test, uji acak ±60.000 masukan berbenih tetap, dan uji keamanan |
+| `npm run scan` | Cari rahasia di kode, riwayat git & bundel browser, serta server action tanpa cek sesi (setelah build) |
+| `npm run check` | Semua pemeriksaan di atas sekaligus |
 | `npm run db:generate` / `db:migrate` / `db:studio` | Migrasi & lihat database |
 | `node scripts/check-groq.mjs` | Uji model Groq & sisa kuota |
 | `node scripts/make-icons.mjs` | Buat ulang ikon dari logo |

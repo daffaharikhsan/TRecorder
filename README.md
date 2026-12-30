@@ -23,6 +23,7 @@ Deploy: push ke `main` → Vercel build otomatis. Langkah setup Vercel ada di [d
 |---|---|
 | `npm run dev` / `build` | Development / build produksi |
 | `npm run typecheck` · `lint` · `test` | Cek tipe · ESLint · unit test |
+| `npm run scan` · `check` | Cari kebocoran data · semua pemeriksaan sekaligus |
 | `npm run db:generate` / `db:migrate` / `db:studio` | Migrasi & lihat database |
 | `node scripts/check-groq.mjs` | Uji model Groq & sisa kuota |
 | `node scripts/make-icons.mjs` | Buat ulang ikon dari logo |

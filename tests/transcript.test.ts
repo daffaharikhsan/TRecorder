@@ -1,7 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { clipRanges, parseLastTime, parseSilences, planChunks, speechRegions } from "../src/lib/audio/plan.ts";
-import { buildWhisperPrompt, findInaudible, flagFor, fmtTime, turboAcceptable } from "../src/lib/transcript.ts";
+import { parseLastTime, parseSilences } from "../src/features/new-meeting/audio/ffmpeg-log.ts";
+import { clipRanges, planChunks, speechRegions } from "../src/features/new-meeting/audio/plan.ts";
+import { findInaudible } from "../src/features/processing/transcription/find-inaudible.ts";
+import { flagFor } from "../src/features/processing/transcription/segment-flag.ts";
+import { turboAcceptable } from "../src/features/processing/transcription/turbo-acceptable.ts";
+import { buildWhisperPrompt } from "../src/features/processing/transcription/whisper-prompt.ts";
+import { fmtTime } from "../src/shared/lib/format-time.ts";
 
 test("parseSilences membaca log silencedetect", () => {
   const log = `[silencedetect @ 0x1] silence_start: -0.002
@@ -55,8 +60,8 @@ test("buildWhisperPrompt & fmtTime", () => {
 });
 
 test("prompt Whisper membatasi ekor teks Mandarin", async () => {
-  const { buildWhisperPrompt } = await import("../src/lib/transcript.ts");
-  const { textCost } = await import("../src/lib/text-cost.ts");
+  const { buildWhisperPrompt } = await import("../src/features/processing/transcription/whisper-prompt.ts");
+  const { textCost } = await import("../src/features/processing/text/text-cost.ts");
   const prompt = buildWhisperPrompt([], "我們開會討論預算".repeat(80))!;
   assert.ok(textCost(prompt) <= 400, `cost ${textCost(prompt)}`);
   assert.equal(buildWhisperPrompt(["Andi"], "rapat ".repeat(100))!.length <= 406, true);

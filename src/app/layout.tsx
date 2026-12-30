@@ -1,7 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Doto, Inter, Space_Mono } from "next/font/google";
-import { SwRegister } from "@/components/sw-register";
-import { Toaster } from "@/components/ui/sonner";
+import { SwRegister } from "@/shared/layout/sw-register";
+import { Toaster } from "@/shared/ui/sonner";
 import "./globals.css";
 
 // Inter untuk bacaan panjang, Space Mono untuk label, Doto (dot-matrix) untuk angka & judul.

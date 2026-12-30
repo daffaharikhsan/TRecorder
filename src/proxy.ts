@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { SESSION_COOKIE, verifySessionToken } from "@/lib/auth";
+import { SESSION_COOKIE, verifySessionToken } from "@/features/auth/lib/session-token";
 
 export async function proxy(request: NextRequest) {
   const ok = await verifySessionToken(request.cookies.get(SESSION_COOKIE)?.value);
