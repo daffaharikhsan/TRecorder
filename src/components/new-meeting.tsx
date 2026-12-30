@@ -485,9 +485,9 @@ export function NewMeeting() {
               </div>
             </div>
             <div className="flex flex-wrap gap-2">
-              <Pill active={bestOnly} onClick={() => { setModel("whisper-large-v3"); setBestOnly(true); }} disabled={busy}>Akurat saja</Pill>
-              <Pill active={model === "whisper-large-v3" && !bestOnly} onClick={() => { setModel("whisper-large-v3"); setBestOnly(false); }} disabled={busy}>Akurat</Pill>
               <Pill active={model === "whisper-large-v3-turbo"} onClick={() => { setModel("whisper-large-v3-turbo"); setBestOnly(false); }} disabled={busy}>Cepat</Pill>
+              <Pill active={model === "whisper-large-v3" && !bestOnly} onClick={() => { setModel("whisper-large-v3"); setBestOnly(false); }} disabled={busy}>Akurat</Pill>
+              <Pill active={bestOnly} onClick={() => { setModel("whisper-large-v3"); setBestOnly(true); }} disabled={busy}>Lebih akurat</Pill>
             </div>
           </div>
         </div>

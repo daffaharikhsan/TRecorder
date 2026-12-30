@@ -55,7 +55,7 @@ export type MeetingOptions = {
   translateTo: string | null;
   /** Judul dibuat otomatis — boleh diganti judul dari notulen. */
   autoTitle: boolean;
-  /** "Akurat saja": jangan pernah memakai Whisper turbo, walau harus menunggu kuota lebih lama. */
+  /** "Lebih akurat": jangan pernah memakai Whisper turbo, walau harus menunggu kuota lebih lama. */
   bestWhisperOnly?: boolean;
   /** Ringkasan konteks panjang untuk disertakan di tiap bagian; berlaku selama `source` = konteks saat ini. */
   contextBrief?: { source: string; text: string };
