@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { batchLines, notesWordBudget, paragraphs, textCost, transcriptLines } from "../src/lib/llm-text.ts";
+import { batchLines, notesWordBudget, paragraphs, safeBrief, textCost, transcriptLines } from "../src/lib/llm-text.ts";
 
 test("batchLines menjaga batas karakter tanpa memecah baris", () => {
   const b = batchLines(["aaaa", "bbbb", "cccc", "dd"], 10);
@@ -38,4 +38,22 @@ test("aksara CJK dihitung lebih berat saat membagi batch", () => {
   assert.equal(textCost("ab我們"), 2 + 2 * 3);
   assert.equal(batchLines(["我們開會討論", "我們開會討論"], 30).length, 2);
   assert.equal(batchLines(["abcdefghijk", "abcdefghijk"], 30).length, 1);
+});
+
+test("safeBrief tidak pernah menghilangkan nama, istilah, angka, atau aksara Mandarin", () => {
+  const original = `Rapat dengan Budi Santoso (Manajer Produksi) dan pak andi dari PT Maju-Jaya. ${"kita akan membahas banyak hal seperti biasa. ".repeat(20)}Target OEE 85% untuk Line-2, mulai 12/01. Istilah: 良率 = yield. Hubungi Chen Wei.`;
+  const brief = safeBrief(original, "Budi Santoso (Manajer Produksi) membahas target OEE.");
+  assert.ok(brief);
+  for (const t of ["Budi", "Santoso", "andi", "PT", "Maju-Jaya", "OEE", "85%", "Line-2", "12/01", "良率", "Chen", "Wei"]) {
+    assert.ok(brief.includes(t), `hilang: ${t}`);
+  }
+  assert.ok(brief.includes("良率 = yield"), "padanan istilah terpisah");
+  assert.ok(brief.length < original.length * 0.7);
+});
+
+test("safeBrief kembali ke konteks asli bila tidak aman atau tidak hemat", () => {
+  assert.equal(safeBrief("peserta budi, andi, sari. ".repeat(50), "Peserta rapat."), null); // tanpa huruf besar
+  const names = Array.from({ length: 80 }, (_, i) => `Nama${i}`).join(", ");
+  assert.equal(safeBrief(names, "Daftar peserta."), null); // hampir semuanya nama
+  assert.equal(safeBrief("Budi hadir. ".repeat(100), ""), null);
 });

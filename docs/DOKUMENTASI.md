@@ -53,8 +53,8 @@ Pilihan default rapat baru: bahasa **AUTO**, model **Whisper large-v3**, **Notul
    - **Istilah khusus**: nama orang/produk/singkatan agar ejaannya benar.
    - Pilih opsi hasil.
 3. **Rekam** atau **Unggah** file.
-4. Halaman rapat menampilkan progres. **Tab boleh ditutup** — proses lanjut otomatis saat rapat dibuka lagi, dari perangkat mana pun.
-5. Bila muncul "Menunggu kuota Groq", biarkan saja; hitung mundur berjalan dan proses lanjut sendiri.
+4. Halaman rapat menampilkan progres. **Tab boleh ditutup** — setelah unggahan selesai, proses berjalan di server sampai tuntas.
+5. Bila muncul "Menunggu kuota Groq", biarkan saja; perkiraan jam lanjut ditampilkan dan proses lanjut sendiri.
 6. Selesai → baca tab **Notulen** dan **Terjemahan**; unduh via tombol **Unduh**.
 
 Tips:
@@ -70,9 +70,10 @@ Browser (laptop / iPhone PWA)
  ├─ ffmpeg.wasm: konversi → Opus 16 kHz mono, deteksi jeda hening, potong
  ├─ upload langsung ──────────────► Vercel Blob (privat, sementara)
  ├─ server actions (buat rapat, daftar potongan, proses ulang, …)
- └─ loop POST /api/meetings/:id/step ─┐
-                                      ▼
-                   Vercel Functions (Next.js, region sin1)
+ └─ pantau progres (POST /api/meetings/:id/process = pastikan proses hidup)
+                              │ finalizeUpload / proses ulang
+                              ▼
+                   Vercel Workflow → Functions (Next.js, region sin1)
                     ├─ Groq Whisper (transkripsi)
                     ├─ Groq LLM (label, notulen, terjemahan, rapikan)
                     └─ Neon Postgres (Drizzle) ← semua hasil & progres
@@ -88,7 +89,7 @@ Browser (laptop / iPhone PWA)
 | Audio di browser | ffmpeg.wasm (dimuat dari `/ffmpeg`, disalin saat `npm install`) |
 | Hosting | Vercel Hobby, fungsi di `sin1` (`vercel.json`) |
 
-**Kenapa pemrosesan digerakkan browser?** Fungsi Vercel dibatasi 300 detik dan body request 4,5 MB. Jadi audio diunggah langsung ke Blob, dan tiap panggilan `/step` hanya mengerjakan **satu unit kecil** (satu potongan audio atau satu bagian teks). Progres disimpan di database sehingga bisa dilanjutkan kapan saja dan dari tab/perangkat mana saja. Klaim atomik di database mencegah dua tab mengerjakan bagian yang sama.
+**Bagaimana proses berjalan tanpa browser?** Fungsi Vercel dibatasi 300 detik dan body request 4,5 MB. Jadi audio diunggah langsung ke Blob, lalu satu **Vercel Workflow** per rapat (`src/workflows/process-meeting.ts`) memanggil `runStep` berulang; tiap panggilan hanya mengerjakan **satu unit kecil** (satu potongan audio atau satu bagian teks). Saat kuota Groq habis, workflow tidur tanpa memakai fungsi, lalu lanjut sendiri. Progres disimpan di database. Token `meeting:{id}` menjamin hanya satu workflow per rapat. Jatah Vercel Hobby (50.000 event/bulan) jauh di atas kebutuhan: ±3 event per unit kerja, +2 tiap kali menunggu.
 
 ---
 
@@ -103,9 +104,9 @@ Browser (laptop / iPhone PWA)
 3. Tiap potongan diunggah ke Blob (`meetings/{id}/{idx}.ogg`), lalu dicatat (`registerChunk`) beserta peta wilayah suara.
 4. `finalizeUpload` mengubah status rapat menjadi *processing* dan mengantrekan langkah AI sesuai pilihan.
 
-### 4.2 Di server — `POST /api/meetings/:id/step`
+### 4.2 Di server — workflow `processMeeting`
 
-Setiap panggilan mengerjakan satu hal, berurutan:
+Setiap panggilan `runStep` mengerjakan satu hal, berurutan:
 
 | Urutan | Langkah | Detail |
 |---|---|---|
@@ -117,13 +118,15 @@ Setiap panggilan mengerjakan satu hal, berurutan:
 | 6 | **Terjemahan** | Per batch, dirapikan sekaligus diterjemahkan. |
 | 7 | **Selesai** | Langkah yang gagal 3× atau memakai model cadangan dicatat sebagai peringatan di atas hasil. |
 
-Respons `/step` ke browser: `working` (lanjut), `wait` (kuota habis, tunggu *n* detik), `busy` (dikerjakan tab lain), `done`, `error`.
+Hasil `runStep` ke workflow: `working` (lanjut), `wait` (kuota habis, tidur *n* detik), `busy` (klaim masih dipegang percobaan lain, cek lagi 30 detik), `done`, `error`.
+
+Halaman rapat yang terbuka menyegarkan data tiap 4 detik dan tiap menit memastikan workflow-nya hidup; rapat lama yang sempat terhenti otomatis lanjut saat dibuka.
 
 Gagal sementara diulang otomatis hingga 3×; langkah AI yang tetap gagal ditandai error tetapi **langkah lain tetap jalan**. Transkrip tidak pernah hilang karena kegagalan langkah AI.
 
 Pengaman pipeline:
 - Klaim dianggap basi setelah 6 menit (lebih lama dari batas fungsi 5 menit). Percobaan yang mati di tengah jalan (waktu habis) tetap dihitung sebagai kegagalan, jadi tidak berulang tanpa akhir.
-- Setiap tulisan hasil hanya berlaku bila klaimnya masih milik pemanggil itu, sehingga tab lain yang mengambil alih tidak tertimpa progres lama.
+- Setiap tulisan hasil hanya berlaku bila klaimnya masih milik pemanggil itu, sehingga percobaan lain yang mengambil alih tidak tertimpa progres lama.
 - Audio hanya diterima selama status *uploading*; finalisasi bersifat idempoten (klik ganda aman); proses ulang menjadwalkan langkah dalam satu batch atomik.
 - Ukuran tiap permintaan AI (teks + konteks + daftar istilah + jawaban) dijaga di bawah 8 ribu token/menit.
 
@@ -133,13 +136,17 @@ Pengaman pipeline:
 
 | Pekerjaan | Model | Alasan |
 |---|---|---|
-| Transkripsi | `whisper-large-v3` (Akurat) / `whisper-large-v3-turbo` (Cepat) | Pilihan di form |
+| Transkripsi | `whisper-large-v3` (Akurat) / `whisper-large-v3-turbo` (Cepat) | Pilihan di form. Bila kuotanya habis, model satunya dipakai (lihat di bawah). |
 | Terjemahan, notulen akhir, teks rapi | `openai/gpt-oss-120b` (**utama**) | Hasil yang dibaca, butuh kualitas terbaik |
 | Label pembicara, catatan awal notulen | `openai/gpt-oss-20b` (**ringan**) | Tugas ringan, hemat kuota model utama |
 | Cadangan | `qwen/qwen3.8-27b` | Dipakai otomatis bila kuota **harian** model di atas habis. Memakai mode JSON biasa (strict hanya untuk gpt-oss); semua JSON divalidasi sebelum disimpan. |
 
+**Dua model Whisper.** Kuota Whisper gratis (30 menit audio/jam, 2 jam/hari) dihitung per model. Bila large-v3 habis dan harus menunggu >2 menit, potongan itu dicoba dengan turbo. Karena turbo sedikit kurang akurat (salah kata ±12% vs ±10% menurut Groq), hasilnya hanya dipakai bila ≥95% durasi ucapan ditranskrip dengan yakin dan ≤3% ucapan terlewat (`turboAcceptable`); bila tidak, potongan itu menunggu large-v3. Rapat yang mengandung aksara Mandarin/Jepang/Korea (konteks, istilah, atau potongan sebelumnya) tidak pernah memakai turbo. Langkah Transkripsi mencatat jumlahnya, mis. "3 potongan · 1 turbo". Pilihan **Akurat saja** di form tidak pernah memakai turbo. Pilihan "Cepat" yang habis pindah ke large-v3 tanpa syarat.
+
+**Konteks panjang** (≥1.000 karakter) diringkas sekali (`condenseContext`) untuk langkah yang dikirim per bagian: terjemahan, rapikan, catatan notulen. Nama, singkatan, angka, aksara Mandarin, dan padanan ("A = B") diperiksa oleh kode; yang hilang ditambahkan kembali (`safeBrief`). Bila tidak bisa diperiksa atau tidak hemat, konteks asli dipakai. Istilah khusus tidak pernah diringkas. Notulen akhir dan label pembicara tetap memakai konteks asli.
+
 Aturan saat kena batas (HTTP 429):
-- Batas **per menit** → tunggu (hitung mundur di layar), tetap pakai model terbaik.
+- Batas **per menit** → tunggu (jam lanjut tampil di layar), tetap pakai model terbaik.
 - Batas **per hari** → langsung pindah ke model cadangan. Hasilnya diberi label "model cadangan" dan peringatan "bisa diproses ulang besok".
 
 Tier gratis Groq ±200 ribu token/hari per model dan 8 ribu token/menit. Teks dikirim per batch kecil (`BATCH_CHARS` di `src/lib/llm.ts`); aksara Mandarin dihitung 3× lebih berat karena lebih padat token. Perkiraan kapasitas dengan pilihan default: **±5 jam rapat per hari**.
@@ -202,7 +209,7 @@ src/
 ├─ app/
 │  ├─ (app)/            halaman setelah login: layout (sidebar), rapat baru, /m/[id], actions.ts (server actions)
 │  ├─ api/blob/         token upload langsung ke Blob (cek sesi + pola path)
-│  ├─ api/meetings/[id]/step/     satu unit kerja pipeline
+│  ├─ api/meetings/[id]/process/  pastikan workflow rapat berjalan
 │  ├─ api/meetings/[id]/export/   unduh docx/md/txt/srt
 │  ├─ login/            halaman & action login/logout
 │  ├─ manifest.ts, icon.svg, apple-icon.png   PWA & ikon
@@ -212,6 +219,7 @@ src/
 ├─ lib/
 │  ├─ audio/            process (ffmpeg), recorder (MediaRecorder), upload, plan (pemotongan — murni), recording-guard (konfirmasi pindah halaman)
 │  ├─ pipeline.ts       mesin langkah server
+│  ├─ start-processing.ts   memulai workflow (satu per rapat)
 │  ├─ groq.ts           klien Groq, rantai model, penanganan kuota
 │  ├─ llm.ts            prompt & skema JSON tiap langkah AI
 │  ├─ llm-text.ts       penyusun teks untuk AI & pembagian batch — murni
@@ -222,7 +230,8 @@ src/
 │  ├─ meetings.ts       query data halaman
 │  ├─ auth.ts, session.ts   login & sesi
 │  └─ utils.ts
-└─ proxy.ts             wajib login untuk semua halaman & API (kecuali login, aset, berkas PWA)
+├─ workflows/           process-meeting.ts (penggerak pipeline di server)
+└─ proxy.ts             wajib login untuk semua halaman & API (kecuali jalur internal Workflow, login, aset, berkas PWA)
 public/  sw.js, offline.html, icons/, ffmpeg/ (disalin otomatis, tidak di-commit)
 scripts/ copy-ffmpeg.mjs, make-icons.mjs, check-groq.mjs
 tests/   unit test fungsi murni (node --test)
@@ -301,7 +310,7 @@ Setiap perubahan `src/db/schema.ts`: `npm run db:generate` → periksa SQL di `d
 
 | Gejala | Penyebab / solusi |
 |---|---|
-| "Menunggu kuota Groq" lama | Batas per menit/hari. Biarkan; atau lanjutkan nanti (progres tersimpan). |
+| "Menunggu kuota Groq" lama | Batas per menit/hari. Biarkan, tab boleh ditutup. Riwayat proses: Vercel → proyek → **Workflows** (lokal: `npx workflow web`). |
 | Peringatan "model cadangan" | Kuota harian model utama habis. Besok: **Proses ulang** langkah itu. |
 | Bagian campuran bahasa ikut terjemah/aneh di transkrip | Sifat Whisper pada mode AUTO. Terjemahan Indonesia biasanya tetap benar karena memakai konteks. |
 | Status "Unggahan belum selesai" | Rekaman/unggahan terputus. Klik **Proses yang sudah terunggah** atau hapus. |

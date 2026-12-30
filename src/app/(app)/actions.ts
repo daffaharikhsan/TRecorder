@@ -20,6 +20,7 @@ import {
 import { WHISPER_MODELS } from "@/lib/groq";
 import { LLM_STEPS, deleteMeetingAudio, setStep, type LlmStep } from "@/lib/pipeline";
 import { requireSession } from "@/lib/session";
+import { tryStartProcessing } from "@/lib/start-processing";
 
 export type MeetingInput = {
   title: string;
@@ -47,6 +48,7 @@ function clean(input: MeetingInput) {
       speakers: !!input.options.speakers,
       translateTo: input.options.translateTo?.slice(0, 40) || null,
       autoTitle: !title,
+      bestWhisperOnly: !!input.options.bestWhisperOnly,
     } satisfies MeetingOptions,
   };
 }
@@ -142,6 +144,7 @@ export async function finalizeUpload(meetingId: string, convertDetail?: string, 
     translate: !!options.translateTo,
   });
   await db.update(meetings).set(update).where(and(eq(meetings.id, meetingId), eq(meetings.status, "uploading")));
+  await tryStartProcessing(meetingId);
   revalidatePath("/", "layout");
 }
 
@@ -215,7 +218,7 @@ export async function reprocessMeeting(meetingId: string, input: ReprocessInput)
     ops.push(db.delete(decisions).where(eq(decisions.meetingId, meetingId)));
     ops.push(db.delete(actionItems).where(eq(actionItems.meetingId, meetingId)));
   }
-  // Langkah dijadwalkan dalam batch yang sama (atomik) agar pemanggilan /step yang
+  // Langkah dijadwalkan dalam batch yang sama (atomik) agar pipeline yang
   // kebetulan berjalan tidak melihat rapat "processing" tanpa langkah lalu menandainya selesai.
   const queue = queueLlmSteps(meetingId, steps);
   if (queue) ops.push(queue);
@@ -232,6 +235,7 @@ export async function reprocessMeeting(meetingId: string, input: ReprocessInput)
       .where(eq(meetings.id, meetingId)),
   );
   await db.batch(ops as [(typeof ops)[number], ...(typeof ops)[number][]]);
+  await tryStartProcessing(meetingId);
   revalidatePath("/", "layout");
 }
 
@@ -248,8 +252,9 @@ export async function retryMeeting(meetingId: string) {
     .update(audioChunks)
     .set({ status: "uploaded", attempts: 0, error: null })
     .where(sql`${audioChunks.meetingId} = ${meetingId} AND ${audioChunks.status} = 'error'`);
-  await db.update(meetings).set({ status: "processing", error: null }).where(eq(meetings.id, meetingId));
   await setStep(meetingId, "transcribe", "pending", null);
+  await db.update(meetings).set({ status: "processing", error: null }).where(eq(meetings.id, meetingId));
+  await tryStartProcessing(meetingId);
   revalidatePath("/", "layout");
 }
 

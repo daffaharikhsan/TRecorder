@@ -14,6 +14,8 @@ const eslintConfig = defineConfig([
     "next-env.d.ts",
     // ffmpeg.wasm hasil salinan (bukan kode kita)
     "public/ffmpeg/**",
+    // rute yang dibuat otomatis oleh Workflow SDK
+    "src/app/.well-known/**",
   ]),
 ]);
 

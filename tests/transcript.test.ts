@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { clipRanges, parseLastTime, parseSilences, planChunks, speechRegions } from "../src/lib/audio/plan.ts";
-import { buildWhisperPrompt, findInaudible, flagFor, fmtTime } from "../src/lib/transcript.ts";
+import { buildWhisperPrompt, findInaudible, flagFor, fmtTime, turboAcceptable } from "../src/lib/transcript.ts";
 
 test("parseSilences membaca log silencedetect", () => {
   const log = `[silencedetect @ 0x1] silence_start: -0.002
@@ -60,4 +60,18 @@ test("prompt Whisper membatasi ekor teks Mandarin", async () => {
   const prompt = buildWhisperPrompt([], "我們開會討論預算".repeat(80))!;
   assert.ok(textCost(prompt) <= 400, `cost ${textCost(prompt)}`);
   assert.equal(buildWhisperPrompt(["Andi"], "rapat ".repeat(100))!.length <= 406, true);
+});
+
+test("turboAcceptable hanya menerima hasil turbo yang meyakinkan", () => {
+  const seg = (start: number, end: number, text = "rapat hari ini", avg_logprob = -0.2) => ({ start, end, text, avg_logprob });
+  assert.equal(turboAcceptable([seg(0, 50), seg(50, 100)], [[0, 100]]), true);
+  // sebagian kecil ragu masih boleh, lebih dari 5% ditolak
+  assert.equal(turboAcceptable([seg(0, 96), seg(96, 100, "eh", -0.8)], [[0, 100]]), true);
+  assert.equal(turboAcceptable([seg(0, 90), seg(90, 100, "eh", -0.8)], [[0, 100]]), false);
+  // ada ucapan yang terlewat
+  assert.equal(turboAcceptable([seg(0, 90)], [[0, 100]]), false);
+  // Mandarin, tanpa skor, atau kosong → large-v3
+  assert.equal(turboAcceptable([seg(0, 99), seg(99, 100, "預算")], [[0, 100]]), false);
+  assert.equal(turboAcceptable([{ start: 0, end: 100, text: "a" }], [[0, 100]]), false);
+  assert.equal(turboAcceptable([], [[0, 100]]), false);
 });

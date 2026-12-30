@@ -1,22 +1,28 @@
 import "server-only";
 import type { Speaker } from "@/db/schema";
 import { chatJson, chatText } from "./groq";
-import { notesWordBudget, textCost } from "./llm-text";
+import { notesWordBudget, safeBrief, textCost } from "./llm-text";
 
 /** Batas karakter input per panggilan (±4 karakter/token; batas Groq gratis 8K token/menit termasuk output). */
 const BATCH_CHARS = { speakers: 5000, tidy: 6000, minutes: 7000, translate: 5000 } as const;
 
 /** Ruang untuk teks transkrip per panggilan, dikurangi ukuran konteks & daftar istilah yang ikut dikirim. */
 export function batchBudget(step: keyof typeof BATCH_CHARS, ctx: MeetingContext) {
-  return Math.max(1500, BATCH_CHARS[step] - textCost(contextBlock(ctx)));
+  return Math.max(1500, BATCH_CHARS[step] - textCost(contextBlock(ctx, step === "speakers")));
 }
 
-export type MeetingContext = { context: string | null; glossary: string | null; glossaryGlobal: string[] };
+export type MeetingContext = {
+  context: string | null;
+  /** Ringkasan konteks untuk langkah yang dikirim berulang per bagian; null = pakai konteks asli. */
+  brief: string | null;
+  glossary: string | null;
+  glossaryGlobal: string[];
+};
 
 // Dibatasi agar satu permintaan (input + output) tetap di bawah batas 8K token/menit tier gratis.
-const contextBlock = (c: MeetingContext) =>
+const contextBlock = (c: MeetingContext, full = false) =>
   [
-    c.context && `Konteks rapat dari pengguna (agenda/peserta):\n${c.context.slice(0, 2500)}`,
+    c.context && `Konteks rapat dari pengguna (agenda/peserta):\n${(full ? null : c.brief) ?? c.context.slice(0, 2500)}`,
     (c.glossary || c.glossaryGlobal.length) &&
       `Ejaan istilah/nama yang benar: ${[c.glossary, ...c.glossaryGlobal].filter(Boolean).join(", ").slice(0, 1000)}`,
   ]
@@ -27,6 +33,19 @@ const MARKERS = `Penanda dari sistem:
 - "[kurang jelas]" = transkripsi otomatis ragu pada baris itu.
 - "[tidak terdengar]" = ada suara tetapi tidak tertranskrip.
 Jangan pernah menebak isi bagian yang tidak terdengar.`;
+
+/** Ringkas konteks panjang sekali saja. null = tidak aman/tidak hemat, pakai konteks asli. */
+export async function condenseContext(context: string): Promise<string | null> {
+  const { value } = await chatText({
+    system: `Ringkas konteks rapat berikut menjadi catatan padat (maksimal 120 kata) yang dipakai sebagai acuan saat menerjemahkan transkrip rapat itu.
+- Salin PERSIS semua nama orang beserta jabatan/perusahaannya, nama produk/proyek, singkatan beserta kepanjangannya, istilah teknis, dan padanan istilah antarbahasa.
+- Simpan topik dan tujuan rapat dalam 1-2 kalimat. Buang basa-basi dan pengulangan.
+- Jangan menambah, menebak, atau menerjemahkan apa pun. Keluarkan HANYA catatannya.`,
+    user: context,
+    maxTokens: 1500,
+  });
+  return safeBrief(context, value);
+}
 
 /* ================= Perkiraan pembicara ================= */
 
@@ -78,7 +97,7 @@ Aturan:
 - Baris pendek/ambigu ("iya", "oke"): pilih pembicara yang paling masuk akal dari konteks sekitar.
 - "roster" = daftar pembicara LENGKAP (lama + baru). "name" hanya diisi bila nama jelas disebut atau cocok dengan daftar peserta; "role" bila tersirat; selain itu string kosong. "notes" = ciri singkat (≤12 kata) agar konsisten di bagian berikutnya.
 - Jangan mengarang nama.`,
-      user: `${contextBlock(ctx)}
+      user: `${contextBlock(ctx, true)}
 
 Daftar pembicara sejauh ini: ${JSON.stringify(roster)}
 
@@ -229,7 +248,7 @@ Aturan:
 - "pertanyaan_terbuka": hal yang belum terjawab / perlu tindak lanjut.
 
 ${MARKERS}`,
-      user: `${contextBlock(ctx)}
+      user: `${contextBlock(ctx, true)}
 
 Daftar pembicara (perkiraan): ${JSON.stringify(roster)}
 

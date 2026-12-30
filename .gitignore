@@ -46,3 +46,4 @@ next-env.d.ts
 
 # ffmpeg.wasm (disalin saat install)
 /public/ffmpeg
+/.swc

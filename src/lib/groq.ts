@@ -3,17 +3,20 @@ import Groq, { toFile } from "groq-sdk";
 import type { WhisperSegment } from "./transcript";
 
 export const WHISPER_MODELS = ["whisper-large-v3", "whisper-large-v3-turbo"] as const;
+export const [WHISPER_BEST, WHISPER_TURBO] = WHISPER_MODELS;
 
 let client: Groq | undefined;
 function groq() {
   if (!process.env.GROQ_API_KEY) throw new Error("GROQ_API_KEY belum diisi");
-  // Retry minimal: menunggu kuota dilakukan di browser agar fungsi tidak melewati batas durasi.
-  return (client ??= new Groq({ apiKey: process.env.GROQ_API_KEY, maxRetries: 1, timeout: 120_000 }));
+  // Tanpa retry SDK: saat 429 SDK tidur selama `retry-after` (bisa >30 menit) di dalam fungsi, sehingga
+  // fungsi mati kena batas durasi. Menunggu kuota dan mengulang gangguan dilakukan workflow.
+  return (client ??= new Groq({ apiKey: process.env.GROQ_API_KEY, maxRetries: 0, timeout: 120_000 }));
 }
 
-/** Kuota Groq habis → browser menunggu `waitSec` lalu mencoba lagi. */
+/** Kuota Groq habis → workflow tidur `waitSec` lalu mencoba lagi. */
 export class RateLimited extends Error {
-  constructor(public waitSec: number) {
+  /** `fullWaitSec` = perkiraan Groq sebelum dibatasi 10 menit per tidur. */
+  constructor(public waitSec: number, public fullWaitSec = waitSec) {
     super(`Kuota Groq habis, coba lagi dalam ${waitSec} detik`);
   }
 }
@@ -50,7 +53,7 @@ function rateLimitInfo(e: unknown) {
 
 function rethrowRateLimit(e: unknown): never {
   const r = rateLimitInfo(e);
-  if (r) throw new RateLimited(Math.min(600, r.waitSec));
+  if (r) throw new RateLimited(Math.min(600, r.waitSec), r.waitSec);
   throw e;
 }
 

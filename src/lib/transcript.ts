@@ -25,6 +25,27 @@ export function flagFor(s: WhisperSegment): Flag {
   return "ok";
 }
 
+const CJK = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
+export const hasCjk = (s: string | null | undefined) => CJK.test(s ?? "");
+
+/**
+ * Bolehkah hasil Whisper turbo dipakai menggantikan large-v3? Turbo sedikit kurang akurat
+ * (Groq: salah kata ±12% vs ±10%), jadi hanya diterima bila hampir seluruh ucapan
+ * ditranskrip dengan yakin. Mandarin/Jepang/Korea selalu dikembalikan ke large-v3.
+ */
+export function turboAcceptable(segs: WhisperSegment[], speech: Range[]): boolean {
+  const spoken = segs.filter((s) => s.text.trim());
+  const dur = (s: WhisperSegment) => Math.max(0, s.end - s.start);
+  const total = spoken.reduce((n, s) => n + dur(s), 0);
+  if (!total || spoken.some((s) => hasCjk(s.text))) return false;
+  // Tanpa skor keyakinan, mutunya tidak bisa dinilai → anggap ragu.
+  const doubtful = spoken.filter((s) => flagFor(s) !== "ok" || (s.avg_logprob ?? -1) < -0.5);
+  if (doubtful.reduce((n, s) => n + dur(s), 0) / total > 0.05) return false;
+  const speechTotal = speech.reduce((n, [a, b]) => n + b - a, 0);
+  const missed = findInaudible(speech, spoken.map((s) => [s.start, s.end])).reduce((n, [a, b]) => n + b - a, 0);
+  return !speechTotal || missed / speechTotal <= 0.03;
+}
+
 /**
  * [tidak terdengar]: bagian yang menurut peta suara ada ucapannya, tetapi tidak
  * tercakup segmen Whisper mana pun, sepanjang ≥ minGap detik.

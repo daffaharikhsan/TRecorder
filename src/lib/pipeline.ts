@@ -18,9 +18,10 @@ import {
   type SpeechRegion,
   type StepState,
 } from "@/db/schema";
-import { RateLimited, isBackupModel, transcribeAudio } from "./groq";
+import { RateLimited, WHISPER_BEST, WHISPER_TURBO, isBackupModel, transcribeAudio } from "./groq";
 import {
   batchBudget,
+  condenseContext,
   finalMinutes,
   labelSpeakers,
   minutesNotes,
@@ -29,15 +30,15 @@ import {
   type MeetingContext,
   type Minutes,
 } from "./llm";
-import { batchLines, paragraphs, transcriptLines, type SegLike } from "./llm-text";
-import { buildWhisperPrompt, findInaudible, flagFor } from "./transcript";
+import { BRIEF_MIN_CHARS, batchLines, paragraphs, transcriptLines, type SegLike } from "./llm-text";
+import { buildWhisperPrompt, findInaudible, flagFor, hasCjk, turboAcceptable } from "./transcript";
 import { toTaiwan } from "./zh";
 
 /**
- * Pipeline digerakkan browser: setiap panggilan mengerjakan SATU unit kerja
+ * Pipeline digerakkan workflow di server (src/workflows/process-meeting.ts): setiap panggilan mengerjakan SATU unit kerja
  * (satu potongan audio / satu bagian teks untuk LLM) agar selalu di bawah batas
  * durasi fungsi Vercel dan batas token/menit Groq. Status tersimpan di database,
- * jadi bisa dilanjutkan dari perangkat mana pun.
+ * jadi bisa dilanjutkan kapan saja.
  */
 export type StepResult =
   | { state: "uploading" }
@@ -79,6 +80,11 @@ async function readBlob(url: string) {
 }
 
 const splitTerms = (s: string | null) => (s ?? "").split(/[,\n]/).map((t) => t.trim()).filter(Boolean);
+/** Ditampilkan di halaman rapat selama workflow tidur menunggu kuota. */
+const waitDetail = (waitSec: number) =>
+  `Menunggu kuota Groq · lanjut ±${new Intl.DateTimeFormat("id-ID", { timeStyle: "short", timeZone: "Asia/Jakarta" }).format(
+    Date.now() + waitSec * 1000,
+  )} WIB`;
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export async function runStep(meetingId: string): Promise<StepResult> {
@@ -101,7 +107,7 @@ export async function runStep(meetingId: string): Promise<StepResult> {
     where: and(eq(processingSteps.meetingId, meetingId), eq(processingSteps.step, "transcribe")),
   });
   if (transcribe?.status !== "done") {
-    await finalizeTranscript(meetingId, chunks);
+    await finalizeTranscript(meetingId, chunks, transcribe?.state?.turboUsed?.length ?? 0);
     return { state: "working" };
   }
 
@@ -134,6 +140,53 @@ const STEP_NAMES: Record<string, string> = {
 };
 
 /* ===================== Transkripsi ===================== */
+
+/** Menunggu sesingkat ini tidak sebanding dengan pindah model. */
+const SWITCH_AFTER_SEC = 120;
+
+/**
+ * Kuota Whisper dihitung per model, jadi saat model pilihan habis, model satunya dipakai.
+ * Large-v3 → turbo hanya bila hasilnya lolos `turboAcceptable`; bila tidak, potongan ini
+ * menunggu large-v3. Turbo → large-v3 selalu boleh (lebih akurat).
+ */
+async function transcribeWithBoth(
+  meetingId: string,
+  idx: number,
+  audio: Buffer,
+  opts: { model: string; language: string | null; prompt?: string },
+  regions: SpeechRegion[],
+  noTurbo: boolean,
+) {
+  try {
+    return await transcribeAudio(audio, opts);
+  } catch (e) {
+    if (!(e instanceof RateLimited) || e.fullWaitSec <= SWITCH_AFTER_SEC) throw e;
+    const where = and(eq(processingSteps.meetingId, meetingId), eq(processingSteps.step, "transcribe"));
+    const row = await db.query.processingSteps.findFirst({ where, columns: { state: true } });
+    const state: StepState = row?.state ?? { i: 0, n: 0 };
+    const toTurbo = opts.model === WHISPER_BEST;
+    if (toTurbo && (noTurbo || state.turboRejected?.includes(idx))) throw e;
+
+    let result;
+    try {
+      result = await transcribeAudio(audio, { ...opts, model: toTurbo ? WHISPER_TURBO : WHISPER_BEST });
+    } catch (e2) {
+      // Dua-duanya habis → tunggu yang pulih lebih dulu. Gangguan lain → tunggu model pilihan.
+      if (e2 instanceof RateLimited && e2.waitSec < e.waitSec) throw e2;
+      if (!(e2 instanceof RateLimited)) console.error("[whisper cadangan]", e2);
+      throw e;
+    }
+    if (!toTurbo) return result;
+    const ok = turboAcceptable(result.segments, regions);
+    const key = ok ? "turboUsed" : "turboRejected";
+    await db
+      .update(processingSteps)
+      .set({ state: { ...state, [key]: [...new Set([...(state[key] ?? []), idx])] } })
+      .where(where);
+    if (!ok) throw e;
+    return result;
+  }
+}
 
 async function transcribeNext(meeting: Meeting, chunks: { idx: number; rawText: string | null }[]): Promise<StepResult> {
   const total = chunks.length;
@@ -171,11 +224,22 @@ async function transcribeNext(meeting: Meeting, chunks: { idx: number; rawText: 
     // Mode AUTO (rapat campuran bahasa): jangan pancing dengan teks potongan sebelumnya,
     // karena Whisper cenderung ikut bahasa prompt dan malah menerjemahkan.
     const prev = meeting.language ? (chunks.find((c) => c.idx === chunk.idx - 1)?.rawText ?? null) : null;
-    const result = await transcribeAudio(await readBlob(chunk.blob_url), {
-      model: meeting.whisperModel,
-      language: meeting.language,
-      prompt: buildWhisperPrompt([...splitTerms(meeting.glossary), ...terms], prev),
-    });
+    // Ada tanda rapat memakai Mandarin/Jepang/Korea → jangan pakai turbo sama sekali.
+    const cjkLikely =
+      /^(zh|yue|ja|ko)$/.test(meeting.language ?? "") ||
+      [meeting.context, meeting.glossary, ...chunks.map((c) => c.rawText)].some(hasCjk);
+    const result = await transcribeWithBoth(
+      meeting.id,
+      chunk.idx,
+      await readBlob(chunk.blob_url),
+      {
+        model: meeting.whisperModel,
+        language: meeting.language,
+        prompt: buildWhisperPrompt([...splitTerms(meeting.glossary), ...terms], prev),
+      },
+      chunk.speech_regions ?? [],
+      cjkLikely || !!meeting.options.bestWhisperOnly,
+    );
 
     const base = chunk.idx * SEG_STRIDE;
     const spoken = result.segments.filter((s) => s.text.trim());
@@ -218,6 +282,7 @@ async function transcribeNext(meeting: Meeting, chunks: { idx: number; rawText: 
         .update(audioChunks)
         .set({ status: "uploaded", attempts: sql`${audioChunks.attempts} - 1` })
         .where(eq(audioChunks.id, chunk.id));
+      await setStep(meeting.id, "transcribe", "running", waitDetail(e.waitSec));
       return { state: "wait", waitSec: e.waitSec };
     }
     const msg = errMsg(e);
@@ -232,7 +297,7 @@ async function transcribeNext(meeting: Meeting, chunks: { idx: number; rawText: 
   }
 }
 
-async function finalizeTranscript(meetingId: string, chunks: { idx: number; rawText: string | null }[]) {
+async function finalizeTranscript(meetingId: string, chunks: { idx: number; rawText: string | null }[], turbo: number) {
   const rawText = chunks.map((c) => c.rawText?.trim()).filter(Boolean).join(" ");
   await db.update(meetings).set({ rawText }).where(eq(meetings.id, meetingId));
   // Audio dihapus segera setelah transkrip selesai.
@@ -243,7 +308,7 @@ async function finalizeTranscript(meetingId: string, chunks: { idx: number; rawT
   } catch (e) {
     await setStep(meetingId, "cleanup", "error", errMsg(e));
   }
-  await setStep(meetingId, "transcribe", "done", `${chunks.length} potongan`);
+  await setStep(meetingId, "transcribe", "done", `${chunks.length} potongan${turbo ? ` · ${turbo} turbo` : ""}`);
 }
 
 export async function deleteMeetingAudio(meetingId: string) {
@@ -257,6 +322,30 @@ export async function deleteMeetingAudio(meetingId: string) {
 }
 
 /* ===================== Langkah LLM ===================== */
+
+/**
+ * Konteks panjang diringkas sekali lalu disimpan, agar tidak menghabiskan kuota di tiap bagian.
+ * Hanya dibuat sebelum bagian pertama sebuah langkah: pembagian bagian bergantung pada panjang
+ * konteks, jadi tidak boleh berubah di tengah langkah.
+ */
+async function ensureBrief(meeting: Meeting, state: StepState | null) {
+  const { context, options } = meeting;
+  if ((state?.i ?? 0) > 0 || !context || context.length < BRIEF_MIN_CHARS || options.contextBrief?.source === context) return;
+  let text: string | null = null;
+  try {
+    text = await condenseContext(context);
+  } catch (e) {
+    if (e instanceof RateLimited) throw e;
+    console.error("[ringkas konteks]", e); // gagal → konteks asli tetap dipakai
+  }
+  // text kosong = "sudah dicoba, pakai konteks asli".
+  const contextBrief = { source: context, text: text ?? "" };
+  await db
+    .update(meetings)
+    .set({ options: sql`${meetings.options} || ${JSON.stringify({ contextBrief })}::jsonb` })
+    .where(eq(meetings.id, meeting.id));
+  meeting.options = { ...options, contextBrief };
+}
 
 type Ctx = {
   meeting: Meeting;
@@ -283,7 +372,11 @@ async function loadCtx(meeting: Meeting): Promise<Ctx> {
   for (const p of parts) if (p.speakerLabel && p.name) names[p.speakerLabel] = p.name;
   return {
     meeting,
-    llm: { context: meeting.context, glossary: meeting.glossary, glossaryGlobal: terms.map((t) => t.term) },
+    llm: {
+      context: meeting.context,
+      brief: (meeting.options.contextBrief?.source === meeting.context && meeting.options.contextBrief?.text) || null,
+      glossary: meeting.glossary, glossaryGlobal: terms.map((t) => t.term),
+    },
     segs,
     names,
     roster: parts.map((p) => ({ label: p.speakerLabel ?? "", name: p.name, role: p.role, notes: null })),
@@ -500,6 +593,7 @@ async function runLlm(meeting: Meeting): Promise<StepResult | null> {
   }
 
   try {
+    await ensureBrief(meeting, prev);
     const out = await HANDLERS[step](await loadCtx(meeting), prev);
     await db
       .update(processingSteps)
@@ -514,7 +608,7 @@ async function runLlm(meeting: Meeting): Promise<StepResult | null> {
     return { state: "working" };
   } catch (e) {
     if (e instanceof RateLimited) {
-      await db.update(processingSteps).set({ claimedAt: null }).where(where);
+      await db.update(processingSteps).set({ claimedAt: null, detail: waitDetail(e.waitSec) }).where(where);
       return { state: "wait", waitSec: e.waitSec };
     }
     // Gagal: coba lagi s.d. 3×, lalu tandai error dan lanjut ke langkah berikutnya.

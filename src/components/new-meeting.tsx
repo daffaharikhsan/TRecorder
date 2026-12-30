@@ -41,6 +41,7 @@ export function NewMeeting() {
   const [termInput, setTermInput] = useState("");
   const [language, setLanguage] = useState("");
   const [model, setModel] = useState("whisper-large-v3");
+  const [bestOnly, setBestOnly] = useState(false);
   const [opts, setOpts] = useState({ minutes: true, tidy: false, speakers: false, translate: true });
   const [minutesLang, setMinutesLang] = useState("Indonesia");
   const [translateTo, setTranslateTo] = useState("Indonesia");
@@ -52,7 +53,7 @@ export function NewMeeting() {
     glossary: termInput.trim() ? [...terms, termInput.trim()] : terms,
     language,
     whisperModel: model,
-    options: { ...opts, minutesLang, translateTo: opts.translate ? translateTo : null },
+    options: { ...opts, bestWhisperOnly: bestOnly, minutesLang, translateTo: opts.translate ? translateTo : null },
   });
 
   const addTerm = () => {
@@ -475,11 +476,18 @@ export function NewMeeting() {
           <div className="flex flex-wrap items-center justify-between gap-3 py-4">
             <div>
               <div className="font-medium">Model transkripsi</div>
-              <div className="text-sm text-muted-foreground">Whisper di Groq</div>
+              <div className="text-sm text-muted-foreground">
+                {bestOnly
+                  ? "Selalu model terbaik; menunggu lebih lama bila kuota habis"
+                  : model === "whisper-large-v3"
+                    ? "Model terbaik; dibantu model cepat bila kuota habis dan hasilnya meyakinkan"
+                    : "Model cepat, sedikit kurang akurat"}
+              </div>
             </div>
-            <div className="flex gap-2">
-              <Pill active={model === "whisper-large-v3"} onClick={() => setModel("whisper-large-v3")} disabled={busy}>Akurat</Pill>
-              <Pill active={model === "whisper-large-v3-turbo"} onClick={() => setModel("whisper-large-v3-turbo")} disabled={busy}>Cepat</Pill>
+            <div className="flex flex-wrap gap-2">
+              <Pill active={bestOnly} onClick={() => { setModel("whisper-large-v3"); setBestOnly(true); }} disabled={busy}>Akurat saja</Pill>
+              <Pill active={model === "whisper-large-v3" && !bestOnly} onClick={() => { setModel("whisper-large-v3"); setBestOnly(false); }} disabled={busy}>Akurat</Pill>
+              <Pill active={model === "whisper-large-v3-turbo"} onClick={() => { setModel("whisper-large-v3-turbo"); setBestOnly(false); }} disabled={busy}>Cepat</Pill>
             </div>
           </div>
         </div>

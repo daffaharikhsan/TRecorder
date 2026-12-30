@@ -14,6 +14,6 @@ export async function proxy(request: NextRequest) {
 }
 
 export const config = {
-  // Semua kecuali aset statis, ikon & berkas PWA, file ffmpeg.wasm, dan halaman login.
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|icon|apple-icon|manifest.webmanifest|sw.js|offline.html|ffmpeg/|login).*)"],
+  // Semua kecuali jalur internal Workflow (.well-known/workflow), aset statis, ikon & berkas PWA, file ffmpeg.wasm, dan halaman login.
+  matcher: ["/((?!\\.well-known/workflow/|_next/static|_next/image|favicon.ico|icon|apple-icon|manifest.webmanifest|sw.js|offline.html|ffmpeg/|login).*)"],
 };

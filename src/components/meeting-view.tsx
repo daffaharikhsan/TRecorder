@@ -16,7 +16,6 @@ import { CopyButton, DotProgress, Field, GhostButton, Label, Panel, Pill, Primar
 import { TRANSLATE_TO } from "@/components/new-meeting";
 import type { MeetingOptions, StepState } from "@/db/schema";
 import { type ExportData, type ExportMinutes, minutesMarkdown, namesOf, participantLines, transcriptText } from "@/lib/export-text";
-import type { StepResult } from "@/lib/pipeline";
 import { fmtTime } from "@/lib/transcript";
 import { cn } from "@/lib/utils";
 
@@ -47,69 +46,51 @@ const STEP_LABELS: Record<string, string> = {
 const STEP_ORDER = ["convert", "transcribe", "cleanup", "speakers", "tidy", "minutes", "translate"];
 type LlmStep = "speakers" | "tidy" | "minutes" | "translate";
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-/** Menggerakkan pipeline: panggil satu langkah, segarkan data, ulangi sampai selesai. */
+/**
+ * Proses berjalan di server; halaman ini hanya memantau. Sekali saat dibuka dan tiap menit,
+ * server diminta memastikan prosesnya hidup (mis. rapat lama yang sempat terhenti).
+ */
 function useProcessing(id: string, active: boolean) {
   const router = useRouter();
-  const [wait, setWait] = useState(0);
   const [note, setNote] = useState<string | null>(null);
 
   useEffect(() => {
     if (!active) return;
     let cancelled = false;
-    (async () => {
-      let failures = 0;
-      while (!cancelled) {
-        let r: StepResult | { state: "retry"; error?: string };
-        try {
-          const res = await fetch(`/api/meetings/${id}/step`, { method: "POST" });
-          if (res.status === 401) return router.push("/login");
-          const body = await res.json().catch(() => null);
-          // Respons tak dikenal (mis. halaman error dari infrastruktur) → jeda lalu coba lagi, jangan berputar cepat.
-          r = res.ok && body?.state ? body : { state: "retry", error: body?.error };
-        } catch {
-          r = { state: "retry", error: "Koneksi terputus, mencoba lagi…" };
-        }
+    const ensure = async () => {
+      let problem: string | null = null;
+      try {
+        const res = await fetch(`/api/meetings/${id}/process`, { method: "POST" });
         if (cancelled) return;
-        router.refresh();
-
-        if (r.state === "done" || r.state === "error" || r.state === "uploading") return setNote(null);
-        if (r.state === "wait") {
-          setNote("Menunggu kuota Groq");
-          for (let s = r.waitSec; s > 0 && !cancelled; s--) {
-            setWait(s);
-            await sleep(1000);
-          }
-          setWait(0);
-          setNote(null);
-        } else if (r.state === "busy") {
-          setNote("Sedang diproses di tab/perangkat lain");
-          await sleep(5000);
-        } else if (r.state === "retry") {
-          failures++;
-          setNote(r.error ?? "Terjadi gangguan, mencoba lagi…");
-          await sleep(Math.min(30_000, 3000 * failures));
-        } else {
-          failures = 0;
-          setNote(r.warning ? `Diulang: ${r.warning}` : null);
-        }
+        if (res.status === 401) return router.push("/login");
+        if (!res.ok) problem = (await res.json().catch(() => null))?.error ?? "Terjadi gangguan, mencoba lagi…";
+      } catch {
+        problem = "Koneksi terputus, mencoba lagi…";
       }
-    })();
+      if (!cancelled) setNote(problem);
+    };
+    void ensure();
+    const keepAlive = setInterval(ensure, 60_000);
+    const poll = setInterval(() => {
+      if (!document.hidden) router.refresh();
+    }, 4000);
     return () => {
       cancelled = true;
+      clearInterval(keepAlive);
+      clearInterval(poll);
     };
   }, [id, active, router]);
 
-  return { wait, note };
+  return active ? note : null;
 }
 
 export function MeetingView({ data }: { data: MeetingViewData }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [reprocess, setReprocess] = useState(false);
-  const { wait, note } = useProcessing(data.id, data.status === "processing");
+  const note = useProcessing(data.id, data.status === "processing");
 
   const total = data.chunks.length;
   const rawText = data.rawText ?? data.chunks.map((c) => c.rawText?.trim()).filter(Boolean).join(" ");
@@ -176,7 +157,7 @@ export function MeetingView({ data }: { data: MeetingViewData }) {
       )}
 
       {(data.status === "processing" || data.status === "error") && (
-        <ProgressPanel data={data} wait={wait} note={note}>
+        <ProgressPanel data={data} note={note}>
           {data.status === "error" && (
             <GhostButton disabled={pending} onClick={() => act(() => retryMeeting(data.id))}>
               <RotateCw className="size-3.5" /> Coba lagi
@@ -306,12 +287,10 @@ function overallProgress(data: MeetingViewData) {
 
 function ProgressPanel({
   data,
-  wait,
   note,
   children,
 }: {
   data: MeetingViewData;
-  wait: number;
   note: string | null;
   children?: React.ReactNode;
 }) {
@@ -328,7 +307,7 @@ function ProgressPanel({
         </div>
         <DotProgress value={ratio} />
         <p className="mt-6 text-sm text-muted-foreground">
-          Tab boleh ditutup. Proses lanjut otomatis saat rapat ini dibuka lagi, dari perangkat mana pun.
+          Tab boleh ditutup dan perangkat boleh dikunci. Proses tetap berjalan di server.
         </p>
       </Panel>
       <Panel>
@@ -358,12 +337,7 @@ function ProgressPanel({
             </li>
           ))}
         </ol>
-        {(note || wait > 0) && (
-          <div className="label-mono mt-4 flex items-center justify-between gap-3 rounded-2xl bg-secondary px-4 py-3 text-muted-foreground">
-            <span>{note}</span>
-            {wait > 0 && <span className="font-dot text-base text-foreground">{fmtTime(wait, false)}</span>}
-          </div>
-        )}
+        {note && <div className="label-mono mt-4 rounded-2xl bg-secondary px-4 py-3 text-muted-foreground">{note}</div>}
         {data.status === "error" && (
           <div className="mt-4 space-y-3">
             <p className="text-sm text-signal">{data.error}</p>

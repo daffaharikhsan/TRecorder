@@ -55,6 +55,10 @@ export type MeetingOptions = {
   translateTo: string | null;
   /** Judul dibuat otomatis — boleh diganti judul dari notulen. */
   autoTitle: boolean;
+  /** "Akurat saja": jangan pernah memakai Whisper turbo, walau harus menunggu kuota lebih lama. */
+  bestWhisperOnly?: boolean;
+  /** Ringkasan konteks panjang untuk disertakan di tiap bagian; berlaku selama `source` = konteks saat ini. */
+  contextBrief?: { source: string; text: string };
 };
 
 export const meetings = pgTable(
@@ -96,6 +100,8 @@ export type StepState = {
   roster?: Speaker[]; // daftar pembicara (perkiraan)
   backup?: boolean; // ada bagian yang dibuat model cadangan (kuota harian model utama habis)
   attempts?: number; // percobaan gagal berturut-turut
+  turboUsed?: number[]; // transkripsi: potongan yang memakai Whisper turbo
+  turboRejected?: number[]; // transkripsi: potongan yang hasil turbonya ditolak → wajib large-v3
 };
 
 export const audioChunks = pgTable(
